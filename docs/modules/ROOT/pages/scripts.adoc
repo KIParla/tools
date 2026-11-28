@@ -243,6 +243,19 @@ This script is also invoked automatically by the `regenerate-derived` workflow
 whenever TSV files are pushed to `dev`.
 See xref:workflows.adoc#auto-regen[Automatic regeneration on TSV push].
 
+== `collection_filter.py`
+
+Used when KIParla-collection is built (by `regenerate_local.py`): removes from the copied files the
+annotation that not every module offers, as in the aggregated NoSketch corpus. In `tsv/`,
+`code_variation` is emptied and the language markers are cut from `span` and `form`; in `eaf/`, the
+translation tiers are removed and the markers are cut from the transcription. It modifies the files
+in place and only runs on a directory named `KIParla-collection`.
+
+[source,console]
+----
+python collection_filter.py ../KIParla-collection
+----
+
 == `merge_metadata.py`
 
 Merges participant and conversation metadata from module repositories into the collection-level metadata tables.

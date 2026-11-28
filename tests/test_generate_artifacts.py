@@ -27,4 +27,4 @@ def test_participant_table_follows_module_columns():
                           "years-in-italy": "0-1", "new-field": "x"}}
     headers, rows = l2h.participant_table(participants, ["A", "???"])
     assert headers == ["Codice", "Titolo di studio", "Anni in Italia", "new-field"]
-    assert rows == [["A", "phd", "0-1", "x"], ["???", "", "", ""]]
+    assert rows == [["A", "dottorato-di-ricerca", "0-1", "x"], ["???", "", "", ""]]

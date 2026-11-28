@@ -18,12 +18,13 @@ The translations file is a TSV with columns: table, column, en, it
   en      – English source value
   it      – Italian target value
 
-Semicolon-separated values (e.g. the 'languages' column) are split and
+Semicolon-separated values (the 'languages' and 'L1' columns) are split and
 each token translated individually before rejoining.
 
-Note: type subtypes (e.g. 'free-conversation:meal') are split on ':' and
-each part translated individually, so both the top-level type and any
-subtype need entries in the translations file.
+Note: qualified values (type subtypes such as 'free-conversation:meal', L1
+languages such as 'other:arabic') are split on ':' and each part translated
+individually, so both parts need entries in the translations file. The two
+splits combine: 'italian;other:arabic' has three parts to translate.
 """
 
 import argparse
@@ -33,15 +34,16 @@ import sys
 from collections import defaultdict
 
 # Columns whose values are semicolon-separated tokens, each translated individually
-MULTIVALUED: set[str] = {"languages"}
+MULTIVALUED: set[str] = {"languages", "L1"}
 
-# Columns whose values are colon-separated tokens (type subtypes)
-COLON_SEPARATED: set[str] = {"type"}
+# Columns whose values are colon-separated parts (type subtypes, L1 languages)
+COLON_SEPARATED: set[str] = {"type", "L1"}
 
 # Open-vocabulary columns: only a few placeholder values need a translation
 # (e.g. '_' -> 'N/A'), every other value legitimately passes through, so
 # unmapped values are not reported as missing translations.
-OPEN_COLUMNS: set[str] = {"age-range", "gender", "birth-region", "school-region"}
+OPEN_COLUMNS: set[str] = {"age-range", "gender", "birth-region", "school-region",
+                          "age-of-arrival-italy", "years-in-italy"}
 
 
 def load_translations(path: str) -> dict[str, dict[str, dict[str, str]]]:
@@ -53,12 +55,15 @@ def load_translations(path: str) -> dict[str, dict[str, dict[str, str]]]:
     return result
 
 
+def split_value(value: str, col: str) -> list[list[str]]:
+    """The translatable parts of a cell: one list per ';' item, holding its ':' parts."""
+    items = value.split(";") if col in MULTIVALUED else [value]
+    return [item.split(":") if col in COLON_SEPARATED else [item] for item in items]
+
+
 def translate_value(value: str, mapping: dict[str, str], col: str) -> str:
-    if col in MULTIVALUED and ";" in value:
-        return ";".join(mapping.get(token, token) for token in value.split(";"))
-    if col in COLON_SEPARATED and ":" in value:
-        return ":".join(mapping.get(token, token) for token in value.split(":"))
-    return mapping.get(value, value)
+    return ";".join(":".join(mapping.get(part, part) for part in item)
+                    for item in split_value(value, col))
 
 
 def translate_file(
@@ -91,16 +96,12 @@ def translate_file(
                 continue
             original = row[col]
             row[col] = translate_value(original, mapping, col)
-            # Flag values that passed through unchanged and have no mapping entry
-            if row[col] == original and col not in OPEN_COLUMNS:
-                tokens = (
-                    original.split(";") if col in MULTIVALUED
-                    else original.split(":") if col in COLON_SEPARATED
-                    else [original]
-                )
-                for token in tokens:
-                    if token and token not in mapping:
-                        untranslated[col].add(token)
+            # Flag the parts that have no mapping entry
+            if col not in OPEN_COLUMNS:
+                for item in split_value(original, col):
+                    for part in item:
+                        if part and part not in mapping:
+                            untranslated[col].add(part)
 
     for col, vals in sorted(untranslated.items()):
         for v in sorted(vals):

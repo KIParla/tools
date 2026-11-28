@@ -6,8 +6,8 @@ former GitHub workflows did (module `notify-*.yml` -> `KIParla-collection/build.
 `KIParla-NoSketch-Data/regenerate-on-release.yml`), in one go and on the local machine, so that
 nothing races and the result can be inspected before it is pushed:
 
-1. **KIParla-collection**: copies `tsv/` and `eaf/` of the modules at their release tag, rebuilds
-   the linear files, merges the metadata, regenerates `csv-metadata.json`, bumps the patch
+1. **KIParla-collection**: copies `tsv/` and `eaf/` of the modules at their release tag, removes
+   language variation and translations (collection_filter.py), rebuilds the linear files, merges the metadata, regenerates `csv-metadata.json`, bumps the patch
    version in `CITATION.cff` and commits (one commit for all the modules).
 2. **KIParla-NoSketch-Data**: for each module, translates the metadata, regenerates
    `<Corpus>/vertical/conversations/<CODE>.vert` and updates INFO/INFOHREF in the registry; then the aggregate
@@ -103,6 +103,8 @@ def rebuild_collection(coll: Path, exported: dict[str, Path], tags: dict[str, st
         for sub, pattern in (("tsv", "*.tsv"), ("eaf", "*.eaf")):
             for f in (src / sub).glob(pattern):
                 shutil.copy2(f, coll / sub / f.name)
+    # only the annotation every module offers, as in the aggregated NoSketch corpus
+    py(TOOLS / "collection_filter.py", coll.resolve())
     py(TOOLS / "tsv2formats.py", "-i", "tsv/", "--out_enriched", "linear-enriched",
        "--out_orthographic", "linear-orthographic", cwd=coll)
     py(TOOLS / "merge_metadata.py", "--modules", *[str(p) for p in exported.values()],

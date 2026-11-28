@@ -92,17 +92,30 @@ TYPE_LABELS = {
     "lecture":                  "lezione",
     "semistructured-interview": "intervista semistrutturata",
 }
-OCCUPATION_LABELS   = {
-    "0-Students": "stud", "0-Retired": "pens", "0-Unemployed": "disocc",
-    "1-Managers": "impr", "2-Professionals": "intell", "3-Technicians": "tec",
-    "4-Clerical-Workers": "uff", "5-Service-Workers": "comm",
-    "6-Craft-Workers": "artig", "7-Plant-Operators": "oper",
-    "8-Elementary": "non-qualif",
+# compact forms of the ISTAT category names; level 0 is a KIParla addition
+OCCUPATION_LABELS = {
+    "0-Students": "studenti",
+    "0-Retired": "pensionati",
+    "0-Unemployed": "disoccupati",
+    "1-Managers": "imprenditori-dirigenti",
+    "2-Professionals": "professioni-intellettuali",
+    "3-Technicians": "professioni-tecniche",
+    "4-Clerical-Workers": "professioni-esecutive",
+    "5-Service-Workers": "commercio-servizi",
+    "6-Craft-Workers": "artigianato-agricoltura",
+    "7-Plant-Operators": "operai",
+    "8-Elementary": "professioni-non-qualificate",
+    "9-Armed-Forces": "forze-armate",
 }
 STUDY_LABELS = {
-    "liceo-diploma": "dip-lic", "middle-school": "med", "primary-school": "elem",
-    "technical-vocational-diploma": "dip-tec-prof",
-    "university-degree": "laurea", "university-degree-ongoing": "laurea-in-corso",
+    "primary-school": "licenza-elementare",
+    "middle-school": "licenza-media",
+    "liceo-diploma": "diploma-liceale",
+    "technical-vocational-diploma": "diploma-tecnico-professionale",
+    "university-degree-ongoing": "laurea-in-corso",
+    "university-degree": "laurea",
+    "phd": "dottorato-di-ricerca",
+    "foreign-diploma": "titolo-estero",
 }
 
 
@@ -117,8 +130,8 @@ def tr(value, mapping):
 PARTICIPANT_LABELS = {
     "occupation":           "Occupazione",
     "gender":               "Genere",
-    "birth-region":         "Regione",
-    "school-region":        "Regione",
+    "birth-region":         "Regione di nascita",
+    "school-region":        "Regione di scolarizzazione",
     "age-range":            "Età",
     "study-level":          "Titolo di studio",
     "L1":                   "L1",
