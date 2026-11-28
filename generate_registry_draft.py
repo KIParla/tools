@@ -14,6 +14,9 @@ from pathlib import Path
 from textutil import ENCODING_READ, ENCODING_WRITE
 
 
+# metadata columns that are not indexed (tsv2vert.NOT_INDEXED)
+NOT_INDEXED = {"unknown_participant"}
+
 MAXLISTSIZE_ZERO = {
     "full_conversation",
     "duration",
@@ -96,6 +99,7 @@ def main():
     conversation_attrs.extend(
         normalize_attr_name(h) for h in conv_headers if h != "code"
     )
+    conversation_attrs = [a for a in conversation_attrs if a not in NOT_INDEXED]
 
     # tsv2vert.py derives duration_range (duration bands) from duration
     if "duration" in conversation_attrs:

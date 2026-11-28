@@ -53,7 +53,8 @@ LINGUISTIC_ATTRS = ("lemma", "upos")
 # Values of the NoSketch attributes are in Italian, like their labels.
 YES, NO = "sì", "no"
 VARIETY_LABELS = {"other": "altro", "unsure": "incerto", "underspecified": "non specificato"}
-YES_NO_METADATA = {"yes": YES, "no": NO}   # conversations.tsv unknown-participant
+# conversations.tsv columns that are not indexed in the corpora
+NOT_INDEXED = {"unknown-participant"}
 
 # Positional attributes in the order they are written on a token line.
 TOKEN_ATTRS = ("word", "token_id", *LINGUISTIC_ATTRS, "variety", "nonce")
@@ -196,15 +197,13 @@ def iter_conversation_attrs(conv, code, doc_url):
     yield ("full_conversation", doc_url)
 
     for key, value in conv.items():
-        if key == "code":
+        if key == "code" or key in NOT_INDEXED:
             continue
 
         attr_name = normalize_attr_name(key)
         attr_value = value
 
         attr_value = normalize_multivalue_value(value)
-        if attr_name == "unknown_participant":
-            attr_value = YES_NO_METADATA.get(attr_value, attr_value)
 
         yield (attr_name, attr_value)
 
