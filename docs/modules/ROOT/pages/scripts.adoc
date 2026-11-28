@@ -250,7 +250,7 @@ Merges participant and conversation metadata from module repositories into the c
 Key behaviors:
 
 * normalizes columns before merging
-* fills missing target columns with empty values
+* fills missing target columns with `N/A`
 * deduplicates by `code`, keeping the first occurrence
 
 Example:
@@ -269,9 +269,9 @@ Expected module layout:
 
 Normalization currently handled by the script:
 
-* in `KIP`, `school-region` is renamed to `birth-region`
-* extra columns are dropped
-* missing target columns are added as empty strings
+* only core and derived columns are kept: module-specific columns (`birth-region`, `school-region`, `collection-point`, `L1`, ...) are not merged
+* the subtype of `type` is removed
+* missing target columns are filled with `N/A`
 
 == `make_patch.py`
 
@@ -374,6 +374,20 @@ Thresholds live in the `audio_check` block of `configs/defaults.yml` (override p
 check off). With metadata as the source, `max_overrun` is widened by `metadata_slack` (60 s) because durations are
 often rounded to the minute. `--update-summary` writes the results into the module's `tmp/process/json/summary.json`
 so the *Audio length* section of the validation page can be refreshed without reprocessing.
+
+== `derive_metadata.py`
+
+Computes the derived metadata columns of a module: `participants`, `participants-number` and
+`unknown-participant` in `conversations.tsv`, and `conversations` in `participants.tsv`, from the
+speakers of the `tsv/` files; `duration` from the audio files, when `--audio-dir` is given.
+By default it only reports the cells that differ; `--write` updates the files.
+
+[source,console]
+----
+python derive_metadata.py ../KIP ../ParlaBO                                   # check
+python derive_metadata.py ../KIP --audio-dir ../KIParla-audio/KIP_audio       # also check durations
+python derive_metadata.py ../KIP --write
+----
 
 [[check_participants]]
 == `check_participants.py`

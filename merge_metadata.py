@@ -11,12 +11,14 @@ Usage:
 Each module directory must contain a metadata/ subdirectory with
 participants.tsv and conversations.tsv.
 
+The collection holds only the core metadata (with core values) and the derived
+columns: module-specific columns, including birth-region, school-region and
+collection-point, are not merged.
+
 Column normalisation applied before merging:
-  - participants: modules without 'birth-region' fall back to 'school-region'.
-  - colon-qualified values are stripped to top level: 'type' (e.g.
-    'free-conversation:meal' → 'free-conversation') and 'birth-region' (e.g.
-    'trentino-alto-adige:alto-adige' → 'trentino-alto-adige').
-  - Missing target columns are filled with an empty string.
+  - the subtype of 'type' is dropped (e.g. 'free-conversation:meal' →
+    'free-conversation'): subtypes are not core values.
+  - Missing target columns are filled with N/A.
   - Extra columns not in the target set are dropped.
   - Duplicate codes (same speaker/conversation across modules) are deduplicated,
     keeping the first occurrence.
@@ -34,7 +36,6 @@ PARTICIPANTS_COLS = [
     "occupation",
     "gender",
     "conversations",
-    "birth-region",
     "age-range",
     "study-level",
 ]
@@ -46,7 +47,6 @@ CONVERSATIONS_COLS = [
     "participants-number",
     "participants",
     "year",
-    "collection-point",
     "unknown-participant",
 ]
 
@@ -67,21 +67,16 @@ def normalise(df: pd.DataFrame, module_name: str, target_cols: list[str]) -> pd.
     renames = COLUMN_RENAMES.get(module_name.lower(), {})
     df = df.rename(columns=renames)
 
-    # General fallback: use school-region when birth-region is absent
-    if "birth-region" in target_cols and "birth-region" not in df.columns and "school-region" in df.columns:
-        df = df.rename(columns={"school-region": "birth-region"})
-
     # Add missing target columns as empty strings
     for col in target_cols:
         if col not in df.columns:
-            df[col] = ""
+            df[col] = "N/A"
 
     df = df[target_cols].copy()
 
-    # Strip subcategory from colon-qualified values, keeping only top level
-    for col in ("type", "birth-region"):
-        if col in df.columns:
-            df[col] = df[col].str.split(":").str[0]
+    # Core values only: drop the module's subtype of the conversation type
+    if "type" in df.columns:
+        df["type"] = df["type"].str.split(":").str[0]
 
     return df
 

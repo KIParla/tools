@@ -93,12 +93,12 @@ SPEAKER_FACETS = [
     ("occupation", "Occupation", ("occupation",)),
     ("study", "Study level", ("study-level",)),
     ("region", "Region (birth or school)", ("birth-region", "school-region")),
-    ("mothertongue", "Mother tongue", ("mothertongue",)),
+    ("l1", "First language (L1)", ("L1", "mothertongue")),
 ]
 
 
 # Facets whose cell holds several values separated by ";" (split into options).
-MULTI_VALUED = {"languages", "mothertongue"}
+MULTI_VALUED = {"languages", "l1"}
 
 
 def _missing(value) -> bool:

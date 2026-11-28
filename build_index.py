@@ -51,8 +51,7 @@ PARTICIPANT_FIELDS = {
     "region": ("birth-region", "school-region"),
     "study": ("study-level",),
     "occupation": ("occupation",),
-    "l1": ("L1",),
-    "mothertongue": ("mothertongue",),
+    "l1": ("L1", "mothertongue"),
     "arrival": ("age-of-arrival-italy",),
     "years": ("years-in-italy",),
 }
@@ -159,7 +158,6 @@ PAGE = """<!DOCTYPE html>
           <label class="filter">Titolo di studio<select id="f-study"></select></label>
           <label class="filter">Occupazione<select id="f-occupation"></select></label>
           <label class="filter">L1<select id="f-l1"></select></label>
-          <label class="filter">Lingua madre<select id="f-mothertongue"></select></label>
           <label class="filter">Et&agrave; di arrivo in Italia<select id="f-arrival"></select></label>
           <label class="filter">Anni in Italia<select id="f-years"></select></label>
         </fieldset>
@@ -190,8 +188,7 @@ PAGE = """<!DOCTYPE html>
       ];
       var PARTICIPANT_FACETS = [
         {id: "gender", label: "tutti"}, {id: "age", label: "tutte"}, {id: "region", label: "tutte"},
-        {id: "study", label: "tutti"}, {id: "occupation", label: "tutte"}, {id: "l1", label: "tutte"},
-        {id: "mothertongue", label: "tutte"}, {id: "arrival", label: "tutte"}, {id: "years", label: "tutti"}
+        {id: "study", label: "tutti"}, {id: "occupation", label: "tutte"}, {id: "l1", label: "tutte"}, {id: "arrival", label: "tutte"}, {id: "years", label: "tutti"}
       ];
       var UNKNOWN = {yes: "presenti", no: "assenti"};
       var all = [];

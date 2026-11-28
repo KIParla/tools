@@ -99,7 +99,7 @@ def speakers_in_vert(path: Path) -> set[str]:
 
 
 def split_codes(value: str) -> set[str]:
-    if not value or value.strip() in ("_", ""):
+    if not value or value.strip() in ("N/A", "_", ""):
         return set()
     return {v.strip() for v in value.split(";") if v.strip()}
 
@@ -220,10 +220,10 @@ def add_unknown_participant_column(module_dir: Path) -> int:
             has_unknown = any(re.fullmatch(r"\?+", s) for s in speakers)
             row["unknown-participant"] = "yes" if has_unknown else "no"
         else:
-            row["unknown-participant"] = "_"
+            row["unknown-participant"] = "N/A"
 
     with conv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames, delimiter="\t", restval="_",
+        writer = csv.DictWriter(f, fieldnames=fieldnames, delimiter="\t", restval="N/A",
                                  lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)

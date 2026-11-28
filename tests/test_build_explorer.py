@@ -86,7 +86,7 @@ class TestDataset:
     def test_multivalued_facets_are_flagged(self, tmp_path):
         d = build_explorer.build_dataset(*_modules(tmp_path))
         multi = {f["id"] for f in d["conversation_facets"] + d["speaker_facets"] if f["multi"]}
-        assert multi == {"languages", "mothertongue"}
+        assert multi == {"languages", "l1"}
 
     def test_missing_snapshot_is_a_clear_error(self, tmp_path):
         with pytest.raises(SystemExit, match="run summarize.py first"):

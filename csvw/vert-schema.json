@@ -3,8 +3,8 @@
   "known_columns": {
     "token_id": { "required": true,
       "dc:description": "TU_ID-TOKEN_IDX, assigned at creation. Stable and creation-order — not guaranteed monotonic within a TU after a split/add (use `id` for true order, where present)." },
-    "speaker": { "required": true,
-      "dc:description": "Tier ID / participant code." },
+    "speaker": { "null": ["environment", "??", "???", "????", "?????", "??????", "???????", "????????"],
+      "dc:description": "Tier ID / participant code. Exception to the foreign key on participants.tsv: the environment tier (environmental sounds, not a participant) and the placeholders of unidentified speakers (??, ???, ...) are declared as null values, so CSVW validators do not look them up." },
     "tu_id": { "datatype": "integer", "required": true,
       "dc:description": "Transcription unit id, 0-based." },
     "unit": { "datatype": "integer",

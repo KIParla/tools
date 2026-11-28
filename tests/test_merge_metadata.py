@@ -6,7 +6,7 @@ from conftest import load_tool_module
 merge_metadata = load_tool_module("merge_metadata")
 
 
-def test_normalise_renames_and_fills_missing_columns():
+def test_normalise_drops_specific_columns_and_fills_missing_ones():
     df = pd.DataFrame(
         [
             {
@@ -27,9 +27,8 @@ def test_normalise_renames_and_fills_missing_columns():
         "occupation": "teacher",
         "gender": "F",
         "conversations": "C1",
-        "birth-region": "ER",
-        "age-range": "",
-        "study-level": "",
+        "age-range": "N/A",
+        "study-level": "N/A",
     }
 
 
@@ -90,7 +89,6 @@ def test_merge_deduplicates_by_code_and_keeps_first_occurrence(tmp_path):
             "occupation": "teacher",
             "gender": "F",
             "conversations": "C1",
-            "birth-region": "ER",
             "age-range": "30-40",
             "study-level": "degree",
         },
@@ -99,8 +97,16 @@ def test_merge_deduplicates_by_code_and_keeps_first_occurrence(tmp_path):
             "occupation": "student",
             "gender": "F",
             "conversations": "C3",
-            "birth-region": "TOS",
             "age-range": "20-30",
             "study-level": "ba",
         },
     ]
+
+
+def test_normalise_drops_conversation_subtype():
+    df = pd.DataFrame([{"code": "C1", "type": "free-conversation:meal", "collection-point": "BO"}])
+
+    out = merge_metadata.normalise(df, "KIPasti", merge_metadata.CONVERSATIONS_COLS)
+
+    assert out.iloc[0]["type"] == "free-conversation"
+    assert "collection-point" not in out.columns

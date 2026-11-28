@@ -1,10 +1,10 @@
 {
-  "_comment": "Column knowledge for metadata/conversations.tsv, consumed by tools/csvw/generate_csvw.py. Column *sets* differ across modules (confirmed: KIP has 11 columns, KIPasti/ParlaBO/ParlaTO/Stra-* add languages/collection-region/macro-region/etc — see tools/PIPELINE.md 'Known module differences'), so this is a lookup of descriptions/datatypes by column name, not a fixed ordered list. The generator reads each module's actual header and applies whatever entries match; unmatched columns pass through undescribed rather than failing.",
+  "_comment": "Column knowledge for metadata/conversations.tsv, consumed by tools/csvw/generate_csvw.py. Column *sets* differ across modules (core in every module: code, type, year; derived: participants, participants-number, duration, unknown-participant; collection-point is in all modules but ParlaBZ, languages in KIPasti/ParlaBO/ParlaTO/Stra-*, collection-region and macro-region in KIPasti, community in Stra-*), so this is a lookup of descriptions/datatypes by column name, not a fixed ordered list. The generator reads each module's actual header and applies whatever entries match; unmatched columns pass through undescribed rather than failing.",
   "known_columns": {
     "code": { "required": true,
       "dc:description": "Conversation code — matches the <code>.vert.tsv filename." },
     "type": {
-      "dc:description": "Conversation type. Not a closed set across modules — e.g. KIPasti has finer-grained subtypes like 'free-conversation:meal'." },
+      "dc:description": "Conversation type. Closed list: exam, lecture, office-hours, free-conversation, semistructured-interview. A module may append a subtype after a colon (e.g. 'free-conversation:meal'): it is not part of the standard and is dropped in KIParla-collection." },
     "duration": { "datatype": { "base": "time", "format": "HH:mm:ss" } },
     "participants-number": { "datatype": "integer" },
     "participants": { "separator": ";",
