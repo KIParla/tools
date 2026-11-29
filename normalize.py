@@ -485,6 +485,30 @@ def _split_angular(annotation: str) -> list[str]:
     return ["".join(s) for s in segs if s]
 
 
+def extract_pace_spans(annotation: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """Return (slow_spans, fast_spans) as (start, end) offsets for <...> and >...<."""
+    slow_spans: list[tuple[int, int]] = []
+    fast_spans: list[tuple[int, int]] = []
+    mode: str | None = None
+    start = 0
+    for i, ch in enumerate(annotation):
+        if ch == "<":
+            if mode == "fast":
+                fast_spans.append((start, i + 1))
+                mode = None
+            elif mode is None:
+                mode = "slow"
+                start = i
+        elif ch == ">":
+            if mode == "slow":
+                slow_spans.append((start, i + 1))
+                mode = None
+            elif mode is None:
+                mode = "fast"
+                start = i
+    return slow_spans, fast_spans
+
+
 # ---------------------------------------------------------------------------
 # Error functions  (str) -> bool   (True = valid, False = error detected)
 # ---------------------------------------------------------------------------
