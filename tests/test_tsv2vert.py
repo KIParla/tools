@@ -64,9 +64,9 @@ def _vertical(tmp_path, rows, keep=None):
         writer = csv.DictWriter(f, fieldnames=VERT_FIELDNAMES, delimiter="\t")
         writer.writeheader()
         for i, r in enumerate(rows):
-            writer.writerow(_vert_row(
+            writer.writerow(_vert_row(**(dict(
                 token_id=f"0-{i}", speaker="SPK0", tu_id="0", id=str(i),
-                type="linguistic", align="Begin=0.0|End=1.0", **r))
+                type="linguistic", align="Begin=0.0|End=1.0") | r)))
     out = io.StringIO()
     convert_file(
         str(tsv_path), {}, {}, [], out,
@@ -109,7 +109,7 @@ class TestVarietyAttributes:
             dict(form="forma", **{"code_variation": "ContainsVariation=Yes|Nonce=Yes"}),
         ])
         toks = {t[1]: t for t in _token_lines(v) if t[1].startswith("0-")}
-        # (word, token_id, lemma, upos, variety, nonce)
+        # (word, token_id, span, lemma, upos, variety, nonce)
         assert toks["0-0"][0] == "ciao" and toks["0-0"][-2:] == ["", ""]
         assert toks["0-1"][0] == "#hola" and toks["0-1"][-2:] == ["altro", ""]
         assert toks["0-2"][0] == "#*mah" and toks["0-2"][-2:] == ["incerto", ""]
@@ -157,3 +157,30 @@ def test_write_conversation_files(tmp_path):
         {"A": "a.tsv", "B": "b.tsv"}, tmp_path, lambda path, out: out.write(path))
     assert {f.name: f.read_text() for f in tmp_path.glob("*.vert")} == {
         "A.vert": "a.tsv", "B.vert": "b.tsv"}
+
+
+class TestSpanAttribute:
+    """`span` (column 3) keeps the raw transcription token, and empty '_' becomes ''."""
+
+    def test_span_written_for_tokens_and_syntactic_rows_skipped(self, tmp_path):
+        v = _vertical(tmp_path, [
+            dict(span="(i)nso:mma,", form="insomma", jefferson_feats="Intonation=WeaklyRising"),
+            dict(span="@nome.", form="@nome", type="anonymized", jefferson_feats="Anonymized=Yes"),
+            dict(span="_", form="dopo"),
+            dict(span="_", form="scriver", type="syntactic"),
+        ])
+        toks = {t[1]: t for t in _token_lines(v) if t[1].startswith("0-")}
+        assert toks["0-0"][:3] == ["insomma", "0-0", "(i)nso:mma,"]
+        assert toks["0-1"][:3] == ["nome", "0-1", "@nome."]
+        assert toks["0-2"][:3] == ["dopo", "0-2", ""]
+        assert "0-3" not in toks
+
+    def test_span_kept_in_aggregate_projection(self, tmp_path):
+        keep = {"token": ["word", "token_id", "span", "lemma", "upos"],
+                "transcription_unit": [], "conversation": [], "speaker": []}
+        v = _vertical(tmp_path, [
+            dict(span="#piassa?", form="piassa",
+                 code_variation="ContainsVariation=Yes|Code=Other|Language=NO_ISO_CODE"),
+        ], keep=keep)
+        toks = [t for t in _token_lines(v) if t[1] == "0-0"]
+        assert toks == [["piassa", "0-0", "#piassa?", "", ""]]

@@ -57,7 +57,7 @@ VARIETY_LABELS = {"other": "altro", "unsure": "incerto", "underspecified": "non 
 NOT_INDEXED = {"unknown-participant"}
 
 # Positional attributes in the order they are written on a token line.
-TOKEN_ATTRS = ("word", "token_id", *LINGUISTIC_ATTRS, "variety", "nonce")
+TOKEN_ATTRS = ("word", "token_id", "span", *LINGUISTIC_ATTRS, "variety", "nonce")
 
 
 def _keeps(keep, structure, name):
@@ -455,7 +455,7 @@ def convert_file(
                 word = word.lstrip("#*$") or word
             values = dict(
                 zip(TOKEN_ATTRS, [
-                    word, token_id, *(_pos_value(row, a) for a in LINGUISTIC_ATTRS),
+                    word, token_id, _pos_value(row, "span"), *(_pos_value(row, a) for a in LINGUISTIC_ATTRS),
                     VARIETY_LABELS.get(kind, kind), YES if nonce else "",
                 ])
             )
