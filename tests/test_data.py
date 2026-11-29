@@ -272,6 +272,17 @@ class TestAddTokenFeatures:
         assert not tu.tokens[2].reduced
         assert tu.tokens[0].guesses == {} and tu.tokens[1].guesses == {}
 
+    def test_cioe_variants_normalize_to_cioe_grave(self):
+        tu = TranscriptionUnit(0, "S", 0, 1, 1, "c(io)e CIOE' cioé",
+                                cfg={"reduction_words": ["cioè"]})
+        tu.tokenize()
+        tu.add_token_features()
+        assert [t.orig_text for t in tu.tokens] == ["c(io)è", "CIOÈ", "cioè"]
+        assert [t.form for t in tu.tokens] == ["cioè", "cioè", "cioè"]
+        assert tu.tokens[0].reduced and tu.tokens[0].guesses == {}
+        assert tu.tokens[1].volume is not None and df.volume.high in tu.tokens[1].volume
+        assert not tu.tokens[1].truncation
+
     def test_non_whitelisted_multitoken_span_falls_back_to_linked_guesses(self):
         """Without 'me lo' on the whitelist, both touched tokens fall back
         to guesses sharing the same span id (they're one guess group)."""
