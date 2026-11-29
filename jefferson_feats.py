@@ -143,7 +143,9 @@ def form_from_span(span: str) -> str | None:
     # Special tokens: form is not predictable. Checked before the bracket
     # strip below, since (.) and ((...)) use the same parens as guess/pace
     # spans.
-    stripped = span.strip()
+    # Overlap brackets [ ] may surround them ("[(.)]", "[((ride))]", "[(.)", "(.)]"),
+    # so they are removed before the check.
+    stripped = span.strip().replace('[', '').replace(']', '')
     if stripped == '(.)' or (stripped.startswith('((') and stripped.endswith('))')):
         return None
 

@@ -925,3 +925,30 @@ def test_patch_splits_space_after_on_new_schema_tsv(tmp_path):
     col_idx = {name: i for i, name in enumerate(tsv_header.split("\t"))}
     assert added_0[col_idx["transcription_feats"]] == "Intonation=Falling"
     assert added_0[col_idx["space_after"]] == "_"
+
+
+def test_normform_and_pos_patch_on_v2_tsv(tmp_path):
+    tsv_header = "token_id\tspeaker\ttu_id\tsent_id\tiu_id\tid\tspan\tform\tlemma\tupos\tfeats\thead\tdeprel\ttype\tcode_variation\ttranscription_feats\tspace_after\talign\tprolongations\tpace\tguesses\toverlaps"
+    csv_header = "token_id,speaker,tu_id,span,form,lemma,upos,meta_label,code_variation,jefferson_feats,space_after"
+    tsv_path = tmp_path / "CONV001.vert.tsv"
+    csv_path = tmp_path / "wip" / "KIP" / "CONV001.csv"
+    csv_path.parent.mkdir(parents=True)
+    patch_path = tmp_path / "CONV001.vert.tsv.patch"
+    write_crlf(tsv_path, tsv_header, [
+        "0-0\tSPK1\t0\t_\t_\t0\tsv,\tsv\t_\t_\t_\t_\t_\tlinguistic\t_\tIntonation=WeaklyRising\t_\tBegin=0.0|End=1.0\t_\t_\t_\t_",
+    ])
+    write_csv(csv_path, csv_header, [
+        '0-0,SPK1,0,"essevio,",essevio,SVO,NOUN,NormForm=svo,_,Intonation=weakly_rising,_',
+    ])
+
+    make_patch.make_patch(str(csv_path), str(tsv_path), str(patch_path))
+
+    patch = patch_path.read_text(encoding="utf-8")
+    col_idx = {name: i for i, name in enumerate(tsv_header.split("\t"))}
+    added_0 = [l for l in patch.splitlines() if l.startswith("+0-0\t")][0].split("\t")
+    assert "NormForm=svo" in added_0[col_idx["transcription_feats"]]
+    assert "Intonation=WeaklyRising" in added_0[col_idx["transcription_feats"]]
+    pos_patch = tmp_path / "CONV001.vert.tsv.pos.patch"
+    assert pos_patch.exists()
+    pos_text = pos_patch.read_text(encoding="utf-8")
+    assert "+0-0\t" in pos_text and "\tSVO\tNOUN\t" in pos_text

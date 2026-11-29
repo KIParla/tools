@@ -53,6 +53,7 @@ import io
 import sys
 import difflib
 import re
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -60,7 +61,9 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from unit_check import check_units
 from variety import is_syntactic
+from wip2tsv import annotate as annotate_pos
 from jefferson_feats import (
     SPAN_DERIVED_FEAT_KEYS,
     parse_feats,
@@ -72,6 +75,28 @@ from jefferson_feats import (
 )
 
 PATCHABLE_COLS = ['span', 'form']
+# Feature columns the wip CSV owns key by key: the CSV value of each of these keys
+# replaces the TSV's (and a key absent from the CSV is removed), every other key of
+# the TSV column is kept as it is and in its order.
+CSV_OWNED_KEYS = {
+    'code_variation': ('Language', 'Dialect', 'ItalianLemma'),
+    'meta_label': ('NormForm',),
+}
+# Variation keys that used to be written to jefferson_feats (old wip schema, before
+# the CSV had a code_variation column): removed from it once the CSV has the column.
+LEGACY_JF_VARIATION_KEYS = ('Lang', 'Language', 'Dialect', 'ItalianLemma')
+
+
+def update_owned_feats(tsv_value: str, csv_value: str, keys: tuple[str, ...]) -> str:
+    """Merge the CSV-owned `keys` of a feature column into the TSV value."""
+    merged = parse_feats(tsv_value)
+    csv_feats = parse_feats(csv_value)
+    for key in keys:
+        if key in csv_feats:
+            merged[key] = csv_feats[key]
+        else:
+            merged.pop(key, None)
+    return format_feats(merged)
 # TSV-only columns that may need manual attention after structural changes
 MANUAL_COLS = ['prolongations', 'pace', 'guesses', 'overlaps']
 
@@ -169,6 +194,31 @@ def is_missing(value: str | None) -> bool:
     return value is None or value.strip() in {'', '_'}
 
 
+def source_has_pos(tsv_rows: list[dict]) -> bool:
+    """True if the source TSV already carries lemma/upos (or syntactic rows)."""
+    return any(
+        is_syntactic(r) or not is_missing(r.get('lemma')) or not is_missing(r.get('upos'))
+        for r in tsv_rows
+    )
+
+
+def add_pos(csv_p: Path, lines: list[str], eol: str) -> tuple[list[str] | None, list[str]]:
+    """Add lemma/upos from the CSV to TSV `lines`, with wip2tsv.annotate.
+
+    Returns (new_lines, []) or (None, problems) if CSV and TSV disagree on the tokens.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        src, dst = Path(tmp) / 'in.tsv', Path(tmp) / 'out.tsv'
+        src.write_bytes(''.join(lines).encode('utf-8'))
+        stats = annotate_pos(csv_p, src, dst)
+        if stats['problems']:
+            return None, stats['problems']
+        out = dst.read_bytes().decode('utf-8')
+    if eol != '\n':
+        out = out.replace('\n', eol)
+    return out.splitlines(keepends=True), []
+
+
 def is_subtoken(token_id: str) -> bool:
     """Annotation sub-token rows (4-7a, 4-7b) are not source TSV tokens.
 
@@ -262,11 +312,14 @@ def row_to_line(row: dict, header: list[str], eol: str) -> str:
 
 def update_jefferson_feats(tsv_value: str, csv_value: str, span_changed: bool,
                            new_span: str, old_span: str = '',
-                           old_form: str = '', new_form: str = '') -> str:
-    """Compute the patched jefferson_feats for a kept token.
+                           old_form: str = '', new_form: str = '',
+                           csv_has_variation: bool = False) -> str:
+    """Compute the patched jefferson_feats / transcription_feats for a kept token.
 
     Rules:
-    - Only Lang=XXX from the CSV is considered; all other CSV features are ignored.
+    - If the CSV has no `code_variation` column, only `Lang=XXX` from the CSV is
+      considered. Once it does, variation keys are owned by `code_variation` and
+      legacy keys left in `jefferson_feats` (`LEGACY_JF_VARIATION_KEYS`) are removed.
     - If span changed: span-derived features (SPAN_DERIVED_FEAT_KEYS) are recomputed
       from new_span and replace their counterparts in the TSV value — *unless* a
       feature (Volume, in practice) wasn't derivable from old_span either, meaning
@@ -274,9 +327,8 @@ def update_jefferson_feats(tsv_value: str, csv_value: str, span_changed: bool,
       sits inside (only that span's boundary tokens carry a literal `°` — see
       feats_from_span); in that case this token-local edit tells us nothing new
       about it, so it's carried over rather than silently dropped.
-    - Non-span features (ProsodicLink, SpaceAfter, Nonce, Variety, …) are always
-      preserved from the TSV.
-    - Lang from CSV is merged in last, overriding any Lang already present.
+    - Non-span features (ProsodicLink, SpaceAfter, NormForm, …) are preserved from
+      the TSV (NormForm= is synced separately from CSV).
     - SpaceAfter=No from the CSV is also merged in (an elision such as "l'" is
       glued to the next token). A token carrying SpaceAfter=No is an elision, not
       a truncated word, so a Truncated=Yes derived only from its trailing
@@ -285,10 +337,7 @@ def update_jefferson_feats(tsv_value: str, csv_value: str, span_changed: bool,
       it had, unless the CSV carries it: the word is not glued to the next token.
     """
     tsv_feats = parse_feats(tsv_value)
-
-    # Extract only Lang=* from the CSV
     csv_feats = parse_feats(csv_value)
-    lang_feats = {k: v for k, v in csv_feats.items() if k == 'Lang'}
 
     if span_changed:
         derived = feats_from_span(new_span)
@@ -302,7 +351,12 @@ def update_jefferson_feats(tsv_value: str, csv_value: str, span_changed: bool,
     else:
         merged = dict(tsv_feats)
 
-    merged.update(lang_feats)
+    if csv_has_variation:
+        for key in LEGACY_JF_VARIATION_KEYS:
+            merged.pop(key, None)
+    elif 'Lang' in csv_feats:
+        merged['Lang'] = csv_feats['Lang']
+
     if csv_feats.get('SpaceAfter') == 'No':
         merged['SpaceAfter'] = 'No'
     elif old_form.endswith("'") and new_form and not new_form.endswith("'"):
@@ -403,12 +457,23 @@ def make_added_row(
         next_row=next_row,
     )
 
-    # transcription_feats / jefferson_feats for new tokens: span-derived features + Lang from CSV
+    # transcription_feats / jefferson_feats for new tokens: span-derived features + Lang/NormForm
     feat_col = 'transcription_feats' if 'transcription_feats' in row else 'jefferson_feats'
     span_feats = feats_from_span(row['span'])
     csv_jf = parse_feats(row_transcription_feats(csv_row))
-    lang_feats = {k: v for k, v in csv_jf.items() if k == 'Lang'}
-    span_feats.update(lang_feats)
+    if 'code_variation' not in csv_row and 'Lang' in csv_jf:
+        span_feats['Lang'] = csv_jf['Lang']
+    if 'code_variation' in row and 'code_variation' in csv_row:
+        row['code_variation'] = update_owned_feats('_', csv_row.get('code_variation', '_'), CSV_OWNED_KEYS['code_variation'])
+    csv_norm = (
+        parse_feats(csv_row.get('meta_label', '_')).get('NormForm')
+        or csv_jf.get('NormForm')
+    )
+    if 'meta_label' in row:
+        if csv_norm:
+            row['meta_label'] = format_feats({'NormForm': csv_norm})
+    elif csv_norm:
+        span_feats['NormForm'] = csv_norm
     if 'space_after' in row:
         row['space_after'] = 'SpaceAfter=No' if has_space_after_no(csv_row) else '_'
     elif has_space_after_no(csv_row):
@@ -621,6 +686,7 @@ def _build_new_rows(
                 old_span=old_row_snapshot.get('span', '_'),
                 old_form=old_row_snapshot.get('form', ''),
                 new_form=new_row.get('form', ''),
+                csv_has_variation='code_variation' in csv_row,
             )
             if 'space_after' in col_set:
                 d_new = parse_feats(new_jf)
@@ -629,9 +695,29 @@ def _build_new_rows(
                 if new_sa != old_sa:
                     new_row['space_after'] = new_sa
                     any_content_changed = True
+            # On v2 TSVs (no `meta_label` column), NormForm= lives in transcription_feats
+            if 'meta_label' not in col_set and ('meta_label' in csv_row or 'transcription_feats' in csv_row):
+                norm_val = (
+                    parse_feats(csv_row.get('meta_label', '_')).get('NormForm')
+                    or parse_feats(row_transcription_feats(csv_row)).get('NormForm')
+                )
+                d_norm = parse_feats(new_jf)
+                if norm_val:
+                    d_norm['NormForm'] = norm_val
+                else:
+                    d_norm.pop('NormForm', None)
+                new_jf = format_feats(d_norm)
             if new_jf != old_jf:
                 new_row[feat_col] = new_jf
                 any_content_changed = True
+
+        for owned_col, owned_keys in CSV_OWNED_KEYS.items():
+            if owned_col in col_set and owned_col in csv_row:
+                old_val = new_row.get(owned_col, '_')
+                new_val = update_owned_feats(old_val, csv_row.get(owned_col, '_'), owned_keys)
+                if new_val != old_val:
+                    new_row[owned_col] = new_val
+                    any_content_changed = True
 
         prev_kept_row = new_rows[-1] if new_rows else None
         next_kept_row = None
@@ -1141,6 +1227,55 @@ def write_recap(
     return True
 
 
+def pos_recap_section(mode: str, patch_name: str, before: list[str], after: list[str] | None,
+                      problems: list[str], max_items: int = 40) -> list[str]:
+    """Markdown lines for the "Lemma e upos" section of the recap."""
+    lines = ['## Lemma e upos', '']
+    if mode == 'none':
+        lines += [f"⚠️ **Non calcolati**: CSV e TSV non coincidono su {len(problems)} token "
+                  "(es. token da aggiungere a mano, vedi sopra). Applicata la patch di "
+                  "trascrizione e aggiunti i token, rilanciare `make_patch.py`.", '']
+        lines += [f"- {pr}" for pr in problems[:10]]
+        return lines + ['']
+
+    def parse(ls):
+        header = ls[0].rstrip('\r\n').split('\t')
+        return {r.get('token_id', ''): r for r in (
+            dict(zip(header, l.rstrip('\r\n').split('\t'))) for l in ls[1:])}
+
+    b_rows, a_rows = parse(before), parse(after)
+    changed, annotated = [], 0
+    syn_added = sum(1 for t, r in a_rows.items() if is_syntactic(r) and t not in b_rows)
+    syn_removed = sum(1 for t, r in b_rows.items() if is_syntactic(r) and t not in a_rows)
+    for t, a in a_rows.items():
+        b = b_rows.get(t)
+        if b is None or is_syntactic(a):
+            continue
+        if (b.get('lemma'), b.get('upos')) == (a.get('lemma'), a.get('upos')):
+            continue
+        if is_missing(b.get('lemma')) and is_missing(b.get('upos')):
+            annotated += 1
+        else:
+            changed.append((t, b, a))
+    if mode == 'single' and not (changed or annotated or syn_added or syn_removed):
+        return []
+
+    if mode == 'two':
+        lines += [f"Patch separata: `{patch_name}`, da applicare **dopo** la patch di trascrizione.", '']
+    else:
+        lines += ["Incluse nella patch unica (il TSV ha già lemma/upos).", '']
+    lines += [f"- {annotated} token annotati per la prima volta",
+              f"- {len(changed)} token con lemma/upos modificati",
+              f"- {syn_added} righe sintattiche aggiunte, {syn_removed} tolte "
+              "(parti dei token composti)", '']
+    for t, b, a in changed[:max_items]:
+        lines.append(f"- [ ] `{_mc(t)}` {a.get('form', '')} — lemma: `{b.get('lemma')}` → "
+                     f"`{a.get('lemma')}` · upos: `{b.get('upos')}` → `{a.get('upos')}`")
+    if len(changed) > max_items:
+        lines.append(f"- … e altri {len(changed) - max_items}")
+    return lines + ['']
+
+
 def default_patch_path(csv_path: Path) -> Path:
     """wip/KIP/BOA1007.csv → patches/KIP/BOA1007.vert.tsv.patch"""
     parts = csv_path.parts
@@ -1181,7 +1316,8 @@ def duplicate_token_ids(path: Path) -> list[str]:
     return [tid for tid, n in counts.items() if n > 1]
 
 
-def make_patch(csv_path: str, tsv_path: str, output_patch: str | None = None) -> bool:
+def make_patch(csv_path: str, tsv_path: str, output_patch: str | None = None,
+               allow_unit_mismatch: bool = False) -> bool:
     csv_p = Path(csv_path)
     tsv_p = Path(tsv_path)
     out_p = Path(output_patch) if output_patch else default_patch_path(csv_p)
@@ -1198,6 +1334,14 @@ def make_patch(csv_path: str, tsv_path: str, output_patch: str | None = None) ->
     tsv_header, tsv_rows, tsv_lines, eol = read_tsv(tsv_p)
     validate_required_token_fields(csv_rows, str(csv_p))
     validate_required_token_fields(tsv_rows, str(tsv_p))
+    unit_problems = check_units(csv_rows.values(), tsv_rows)
+    if unit_problems:
+        for problem in unit_problems:
+            print(f"  ❌ {problem}")
+        if not allow_unit_mismatch:
+            raise ValueError(
+                f"{len(unit_problems)} units of {csv_p.name} do not correspond to {tsv_p.name}: "
+                "no patch written (check the unit numbering; --allow-unit-mismatch to override)")
     new_rows, change_items, drop_items, add_items = build_new_rows(
         csv_rows, tsv_header, tsv_rows, eol
     )
@@ -1219,6 +1363,29 @@ def make_patch(csv_path: str, tsv_path: str, output_patch: str | None = None) ->
         tofile=f'b/{tsv_rel}',
     ))
 
+    # Lemma/upos: one patch with everything if the source already has them,
+    # otherwise a second patch (.pos.patch) to apply after the transcription one.
+    pos_out_p = out_p.with_name(out_p.name.removesuffix('.patch') + '.pos.patch')
+    pos_diff = []
+    pos_mode = 'none'
+    pos_lines, pos_problems = (None, [])
+    if 'lemma' in output_header and 'upos' in output_header:
+        pos_lines, pos_problems = add_pos(csv_p, new_lines, eol)
+    if pos_lines is None:
+        if pos_problems:
+            print(f"⚠️  Lemma/upos NOT added ({len(pos_problems)} disagreements between CSV and TSV, "
+                  f"e.g. {pos_problems[0]}): transcription patch only")
+    elif source_has_pos(tsv_rows):
+        pos_mode = 'single'
+        diff = list(difflib.unified_diff(
+            tsv_lines, pos_lines, fromfile=f'a/{tsv_rel}', tofile=f'b/{tsv_rel}',
+        ))
+    else:
+        pos_mode = 'two'
+        pos_diff = list(difflib.unified_diff(
+            new_lines, pos_lines, fromfile=f'a/{tsv_rel}', tofile=f'b/{tsv_rel}',
+        ))
+
     status = merge_status_by_token(change_items, drop_items, add_items, list(csv_rows))
     for tid in duplicate_token_ids(csv_p):
         _, notes = status.get(tid, ('OK', []))
@@ -1238,6 +1405,12 @@ def make_patch(csv_path: str, tsv_path: str, output_patch: str | None = None) ->
     else:
         print("No differences — no patch written.")
 
+    if pos_diff:
+        pos_out_p.write_text(''.join(pos_diff), encoding='utf-8')
+        print(f"Patch (lemma/upos, apply AFTER the first): {pos_out_p}")
+    elif pos_out_p.exists():
+        pos_out_p.unlink()  # stale: the annotation is now in the single patch, or absent
+
     # Write recap
     n_recap = len(change_items) + len(drop_items) + len(add_items)
     tsv_ids = [row.get('token_id', '') for row in tsv_rows]
@@ -1249,10 +1422,27 @@ def make_patch(csv_path: str, tsv_path: str, output_patch: str | None = None) ->
     else:
         print("No structural changes — no recap written.")
 
-    return bool(diff)
+    # "Lemma e upos" section: appended to the recap, or a recap of its own when there
+    # are no structural changes (otherwise an old recap would stay next to a new patch)
+    pos_section = (
+        pos_recap_section(pos_mode, pos_out_p.name, new_lines, pos_lines, pos_problems)
+        if (pos_lines is not None or pos_problems)
+        else []
+    )
+    if pos_section:
+        if recap_p.exists() and n_recap:
+            text = recap_p.read_text(encoding='utf-8').rstrip('\n') + '\n\n'
+        else:
+            text = (f"# Patch recap — {tsv_p.name}\n"
+                    f"CSV `{csv_p.name}` · {date.today()} · nessuna modifica strutturale\n\n")
+        recap_p.write_text(text + '\n'.join(pos_section), encoding='utf-8')
+        print(f"Recap (lemma/upos section): {recap_p}")
+
+    return bool(diff) or bool(pos_diff)
 
 
-def make_patches_in_dir(wip_dir: str, source_root: str | None = None) -> int:
+def make_patches_in_dir(wip_dir: str, source_root: str | None = None,
+                        allow_unit_mismatch: bool = False) -> int:
     """Run make_patch on every CSV in a wip subfolder. Return number of failures."""
     wip_p = Path(wip_dir)
     csv_paths = sorted(wip_p.glob('*.csv'))
@@ -1266,7 +1456,7 @@ def make_patches_in_dir(wip_dir: str, source_root: str | None = None) -> int:
             tsv_path = infer_tsv_path(csv_path, source_root=source_root)
             if not tsv_path.exists():
                 raise FileNotFoundError(f"Missing TSV: {tsv_path}")
-            if make_patch(str(csv_path), str(tsv_path)):
+            if make_patch(str(csv_path), str(tsv_path), allow_unit_mismatch=allow_unit_mismatch):
                 written += 1
         except Exception as exc:
             failures += 1
@@ -1280,14 +1470,23 @@ def make_patches_in_dir(wip_dir: str, source_root: str | None = None) -> int:
 
 
 if __name__ == '__main__':
+    allow_unit_mismatch = '--allow-unit-mismatch' in sys.argv
+    if allow_unit_mismatch:
+        sys.argv.remove('--allow-unit-mismatch')
     if len(sys.argv) >= 3 and sys.argv[1] == '--batch':
         failures = make_patches_in_dir(
             sys.argv[2],
             sys.argv[3] if len(sys.argv) > 3 else None,
+            allow_unit_mismatch=allow_unit_mismatch,
         )
         sys.exit(1 if failures else 0)
 
     if len(sys.argv) < 3:
         print(__doc__)
         sys.exit(1)
-    make_patch(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+    try:
+        make_patch(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None,
+                   allow_unit_mismatch)
+    except ValueError as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+        sys.exit(1)

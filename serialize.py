@@ -514,7 +514,10 @@ def eaf2csv(input_filename, output_filename, annotations, sep="\t"):
             full_file.append(to_write)
 
     to_remap = {}
-    full_file = sorted(full_file, key=lambda x: float(x["start"]))
+    # Simultaneous units must not be numbered by tier order, which changes between
+    # exports: break ties on content. Existing ids are kept by reconcile.py.
+    full_file = sorted(full_file, key=lambda x: (float(x["start"]), float(x["end"] or 0),
+                                                 x["speaker"], x["text"]))
 
     eaf_id_to_tu_id = {}
     for el_no, to_write in enumerate(full_file):
@@ -910,6 +913,12 @@ def units_from_conll(fobj, source_col="tu_id"):
         yield curr_unit, curr_sent
 
 
+ISO3_TO_ISO1 = {
+    "eng": "en", "spa": "es", "fra": "fr", "deu": "de", "lat": "la", "ara": "ar",
+    "por": "pt", "ell": "el", "san": "sa", "que": "qu", "ita": "it",
+}
+
+
 def conll2conllu(filename, output_filename):
     """Convert a pipeline CoNLL TSV to CoNLL-U format."""
     with open(filename, encoding=ENCODING_READ) as fin, \
@@ -920,10 +929,22 @@ def conll2conllu(filename, output_filename):
             tokens = []
 
             for token in unit:
+                variation = dict(e.split("=", 1) for e in token.get("code_variation", "_").split("|") if "=" in e)
+                meta = dict(e.split("=", 1) for e in token.get("meta_label", "_").split("|") if "=" in e)
+                tfeats = dict(e.split("=", 1) for e in row_transcription_feats(token).split("|") if "=" in e)
+                norm_form = tfeats.get("NormForm") or meta.get("NormForm")
+                # a spelled-out acronym (cienneerre) goes to the treebank in its
+                # standard form (cnr); the transcribed one is kept in MISC
+                orig_form = token["form"]
+                if norm_form:
+                    token = dict(token, form=norm_form)
+                lemma = token["lemma"]
+                if lemma == "_" and variation.get("Dialect") == "Yes":
+                    lemma = token["form"]  # a dialect token has no lemma: the form, for now
                 conllu_tok = {
                     "ID": token["id"],
                     "FORM": token["form"],
-                    "LEMMA": token["lemma"],
+                    "LEMMA": lemma,
                     "UPOS": token["upos"],
                     "XPOS": token.get("xpos", "_"),
                     "FEATS": token["feats"],
@@ -980,6 +1001,14 @@ def conll2conllu(filename, output_filename):
                             if element and "=" in element:
                                 k, v = element.split("=", 1)
                                 feats[k] = v
+                if feats.pop("NormForm", None):
+                    feats["OrigTranscription"] = orig_form
+                if variation.get("Language"):
+                    # UD wants the two-letter code where there is one
+                    feats["Lang"] = ISO3_TO_ISO1.get(variation["Language"], variation["Language"])
+                for key in ("Dialect", "ItalianLemma"):
+                    if variation.get(key):
+                        feats[key] = variation[key]
                 if has_space_after_no(token):
                     feats["SpaceAfter"] = "No"
                 if token["type"] == "error":

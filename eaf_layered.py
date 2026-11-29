@@ -97,7 +97,8 @@ def read_layered(path: Path) -> Layered:
             units.append((start_s, order, speaker, source_id, text[aid], translation.get(aid), end_s))
             order += 1
 
-    units.sort(key=lambda u: (u[0], u[1]))  # by time, ties in file order (as eaf2csv)
+    # by time; ties on content, then file order (as serialize.eaf2csv)
+    units.sort(key=lambda u: (u[0], u[6], u[2], u[4], u[1]))
 
     counts: dict[int, int] = {}
     for _, _, _, source_id, *_ in units:

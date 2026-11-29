@@ -80,7 +80,9 @@ def convert(input_path, output_path, annotations=None, sep="\t"):
                 "_orig_id": orig_id,
             })
 
-    rows.sort(key=lambda r: float(r["start"]) if r["start"] else 0.0)
+    # ties on content, not on tier order (as serialize.eaf2csv)
+    rows.sort(key=lambda r: (float(r["start"]) if r["start"] else 0.0,
+                             float(r["end"]) if r["end"] else 0.0, r["speaker"], r["text"]))
 
     # Build a mapping from original annotation ID → new sequential tu_id,
     # used to remap 'ignore' pairs in the annotations YAML.

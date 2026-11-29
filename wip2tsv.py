@@ -18,11 +18,14 @@ its transcription untouched; this adds the annotation, matching rows by ``token_
     other column ``_``. Those rows are not part of the transcription: ``variety.iter_vert_rows``
     leaves them out unless asked, so the linear files, the eaf, NoSketch and the counts
     never see them (see ``is_syntactic``);
-  * the lemma of a dialect token is not transferred (the Italian lemma has no column yet):
-    a token whose CSV ``jefferson_feats`` has ``Lang=und`` or ``Dialect=Yes`` (on the token or
-    on one of its syntactic words) keeps ``lemma`` ``_``. Its ``upos`` is transferred. The
-    transcription's ``code_variation`` is not used: the language of a token is reviewed
-    while lemmatizing, and the CSV is where that is kept.
+  * a dialect token has no lemma: a token whose CSV ``code_variation`` has ``Dialect=Yes``
+    (on the token or on one of its syntactic words) keeps ``lemma`` ``_``; its Italian
+    lemma is the ``ItalianLemma=`` of the same column, which ``make_patch.py`` carries to
+    the TSV together with ``Language=`` and ``Dialect=``. Its ``upos`` is transferred.
+    (In a CSV of the old schema the same was marked by ``Lang=und`` / ``Dialect=Yes`` in
+    ``jefferson_feats``.)
+  * ``NormForm=`` from the CSV (in ``meta_label`` or ``transcription_feats``/``jefferson_feats``)
+    is carried to ``transcription_feats`` (or ``meta_label`` on legacy v1 TSVs).
 
 Running it again replaces the syntactic rows and the lemma/upos with the CSV's: it is
 idempotent. Only transcription-derived rows that exist in both files are annotated; if the
@@ -42,8 +45,9 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from jefferson_feats import row_transcription_feats  # noqa: E402
+from jefferson_feats import format_feats, parse_feats, row_transcription_feats  # noqa: E402
 from textutil import ENCODING_READ, ENCODING_WRITE  # noqa: E402
+from unit_check import check_units  # noqa: E402
 from variety import SYNTACTIC, feats_dict, is_syntactic  # noqa: E402
 
 _SUBTOKEN = re.compile(r"(\d+-\d+)([A-Za-z])")
@@ -71,9 +75,33 @@ def read_wip(path: Path) -> tuple[dict[str, dict], dict[str, list[dict]]]:
 
 
 def _dialect(row: dict) -> bool:
-    """``Lang=und`` or ``Dialect=Yes`` in the CSV feature column."""
+    """``Dialect=Yes`` in the CSV ``code_variation`` (or, in a CSV of the old schema,
+    ``Lang=und`` / ``Dialect=Yes`` in its ``jefferson_feats`` / ``transcription_feats``)."""
+    if feats_dict(row.get("code_variation")).get("Dialect") == "Yes":
+        return True
     feats = feats_dict(row_transcription_feats(row))
     return feats.get("Lang") == "und" or feats.get("Dialect") == "Yes"
+
+
+def _set_norm_form(tsv_row: dict, csv_row: dict, fieldnames: list[str]) -> None:
+    """Propagate CSV NormForm= into TSV transcription_feats (v2) or meta_label (v1)."""
+    csv_norm = (
+        parse_feats(csv_row.get("meta_label", "_")).get("NormForm")
+        or parse_feats(row_transcription_feats(csv_row)).get("NormForm")
+    )
+    target_col = "meta_label" if "meta_label" in fieldnames else (
+        "transcription_feats" if "transcription_feats" in fieldnames else (
+            "jefferson_feats" if "jefferson_feats" in fieldnames else None
+        )
+    )
+    if target_col is None:
+        return
+    merged = parse_feats(tsv_row.get(target_col, "_"))
+    if csv_norm:
+        merged["NormForm"] = csv_norm
+    else:
+        merged.pop("NormForm", None)
+    tsv_row[target_col] = format_feats(merged)
 
 
 def annotate(wip_path: Path, tsv_path: Path, out_path: Path, force: bool = False) -> dict:
@@ -85,7 +113,8 @@ def annotate(wip_path: Path, tsv_path: Path, out_path: Path, force: bool = False
         tsv_rows = [r for r in reader if not is_syntactic(r)]
 
     tsv_ids = [r["token_id"] for r in tsv_rows]
-    problems = []
+    # first of all: units numbered differently would put annotation on the wrong speaker
+    problems = check_units(surface.values(), tsv_rows)
     for tid in tsv_ids:
         if tid not in surface:
             problems.append(f"{tid}: in the tsv, not in the csv")
@@ -114,22 +143,27 @@ def annotate(wip_path: Path, tsv_path: Path, out_path: Path, force: bool = False
             stats["multiword"] += 1
             lemmas = [k["lemma"] for k in kids]
             uposes = [k["upos"] for k in kids]
-            complete = not any(_missing(v) for v in lemmas + uposes)
+            upos_complete = not any(_missing(v) for v in uposes)
+            # a dialect word has no lemma of its own (its Italian lemma is in
+            # code_variation): that does not make the multiword token incomplete
+            complete = upos_complete and (is_dialect or not any(_missing(v) for v in lemmas))
             if not complete:
                 stats["incomplete_multiword"] += 1
             r["lemma"] = JOIN.join(lemmas) if complete and not is_dialect else MISSING
-            r["upos"] = JOIN.join(uposes) if complete else MISSING
+            r["upos"] = JOIN.join(uposes) if upos_complete else MISSING
+            _set_norm_form(r, c, fieldnames)
             for k in kids:
                 child = dict.fromkeys(fieldnames, MISSING)
                 child.update(token_id=k["token_id"], speaker=r["speaker"], tu_id=r["tu_id"],
                              form=k["form"], type=SYNTACTIC,
-                             lemma=MISSING if is_dialect or _missing(k["lemma"]) else k["lemma"],
+                             lemma=MISSING if _dialect(k) or _missing(k["lemma"]) else k["lemma"],
                              upos=MISSING if _missing(k["upos"]) else k["upos"])
                 out_rows.append(child)
                 stats["syntactic_rows"] += 1
         else:
             r["lemma"] = MISSING if is_dialect or _missing(c["lemma"]) else c["lemma"]
             r["upos"] = MISSING if _missing(c["upos"]) else c["upos"]
+            _set_norm_form(r, c, fieldnames)
         had_lemma = any(not _missing(k["lemma"]) for k in kids) if kids else not _missing(c["lemma"])
         if is_dialect and had_lemma:
             stats["dialect_lemma_skipped"] += 1
