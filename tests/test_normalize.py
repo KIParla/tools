@@ -382,6 +382,18 @@ def test_replace_pero_no_change():
     assert normalize.replace_pero("ciao") == (0, "ciao")
 
 
+def test_replace_cioe_variants():
+    assert normalize.replace_cioe("cioé") == (1, "cioè")
+    assert normalize.replace_cioe("c(io)é") == (1, "c(io)è")
+    assert normalize.replace_cioe("c(io)[é:") == (1, "c(io)[è:")
+    assert normalize.replace_cioe("[c](io)é") == (1, "[c](io)è")
+    assert normalize.replace_cioe("CIOE'") == (1, "CIOÈ")
+    assert normalize.replace_cioe("CIOé") == (1, "CIOÈ")
+    assert normalize.replace_cioe("cioe:") == (1, "cioè:")
+    assert normalize.replace_cioe("cioè") == (0, "cioè")
+    assert normalize.replace_cioe("ciotole considerazione diciannove") == (0, "ciotole considerazione diciannove")
+
+
 # ---------------------------------------------------------------------------
 # check_numbers
 # ---------------------------------------------------------------------------

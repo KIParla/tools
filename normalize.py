@@ -293,6 +293,24 @@ def replace_pero(annotation: str, accent_map: dict[str, str] | None = None) -> t
     return total, annotation
 
 
+_MARK = r"[\[\]()<>°:]*"
+_CIOE_RE = re.compile(
+    rf"\b([cC])({_MARK})([iI])({_MARK})([oO])({_MARK})(?:e'|E'|é|É|e|E)(?!\p{{L}})"
+)
+
+
+def replace_cioe(annotation: str) -> tuple[int, str]:
+    """Normalize cioé, cioe' and unaccented cioe (including marked forms like c(io)é) to cioè."""
+    def _repl(m: re.Match) -> str:
+        c, s1, i, s2, o, s3 = m.group(1, 2, 3, 4, 5, 6)
+        tail = m.group(0)[len(c) + len(s1) + len(i) + len(s2) + len(o) + len(s3):]
+        upper = tail[0].isupper() or (c.isupper() and i.isupper() and o.isupper())
+        return f"{c}{s1}{i}{s2}{o}{s3}{'È' if upper else 'è'}"
+
+    annotation, n = _CIOE_RE.subn(_repl, annotation)
+    return n, annotation
+
+
 # Discourse-marker/interjection spelling normalizations — flat literal
 # word-or-phrase replacements (unlike ACCENT_*_MAP, no final-character-only
 # constraint, and entries may be multi-word). Modules may replace this list
@@ -646,6 +664,7 @@ WARNING_RULES.extend([
     ValidationRule("ACCENTS",              replace_che),
     ValidationRule("ACCENTS",              replace_po),
     ValidationRule("ACCENTS",              replace_pero),
+    ValidationRule("ACCENTS",              replace_cioe),
     ValidationRule("WORD_CORRECTIONS",     apply_word_corrections),
     ValidationRule("NUMBERS",              check_numbers),
     # Span-internal spacing fixed after the annotation is otherwise clean.
