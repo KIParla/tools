@@ -39,6 +39,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
+from jefferson_feats import has_prosodic_link, has_space_after_no
 from variety import is_syntactic
 
 logger = logging.getLogger(__name__)
@@ -77,8 +78,8 @@ _SENT_COL = "sent_id"
 _LINGUISTIC_TIERS = [
     ("lemma", "lemma", "lemma"),
     ("upos", "upos", "pos"),
-    ("xpos", "xpos", "xpos"),
     ("feats", "feats", "feats"),
+    ("head", "head", "head"),
     ("deprel", "deprel", "dep"),
 ]
 
@@ -128,10 +129,9 @@ def _join(tokens, field, prosodic_link="="):
         parts.append(value)
         if i == len(tokens) - 1:
             continue
-        feats = tok.get("jefferson_feats", "") or ""
-        if "SpaceAfter=No" in feats:
+        if has_space_after_no(tok):
             continue
-        if "ProsodicLink=Yes" in feats:
+        if has_prosodic_link(tok):
             parts.append(prosodic_link)
         else:
             parts.append(" ")

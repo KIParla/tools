@@ -205,3 +205,46 @@ def test_unchanged_translation_is_kept_exactly(tmp_path):
                  "parent_tu_id": "1", "text": "hello"}]
     out = reconcile.reconcile_translations(old_json, new_rows, {1: 10}, {10}, old_unit_ids={10})
     assert out[0]["end"] == "2.203"
+
+
+def test_reconcile_upgrades_legacy_jefferson_feats_and_anonymized(tmp_path):
+    old_fields = ["token_id", "speaker", "tu_id", "id", "span", "form", "lemma", "upos", "xpos",
+                  "feats", "deprel", "type", "meta_label", "code_variation", "jefferson_feats",
+                  "align", "prolongations", "pace", "guesses", "overlaps"]
+    new_fields = ["token_id", "speaker", "tu_id", "sent_id", "iu_id", "id", "span", "form",
+                  "lemma", "upos", "feats", "head", "deprel", "type", "code_variation",
+                  "transcription_feats", "space_after", "align", "prolongations", "pace",
+                  "guesses", "overlaps"]
+    import csv
+    old_p, new_p, out_p = tmp_path / "old.vert.tsv", tmp_path / "new.vert.tsv", tmp_path / "out.vert.tsv"
+
+    def write_t(p, cols, rows):
+        with p.open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=cols, delimiter="\t")
+            w.writeheader()
+            for r in rows:
+                base = dict.fromkeys(cols, "_")
+                base.update(r)
+                w.writerow(base)
+
+    write_t(old_p, old_fields, [
+        dict(token_id="10-0", speaker="A", tu_id="10", id="0", span="l'", form="l'",
+             type="linguistic", jefferson_feats="SpaceAfter=No|Lang=eng", align="Begin=1.0"),
+        dict(token_id="10-1", speaker="A", tu_id="10", id="1", span="@nome", form="@nome",
+             type="anonymized", meta_label="NormForm=Nome", jefferson_feats="Anonymized=Yes",
+             align="End=2.0"),
+    ])
+    write_t(new_p, new_fields, [
+        dict(token_id="0-0", speaker="A", tu_id="0", id="0", span="l'", form="l'",
+             type="linguistic", space_after="SpaceAfter=No", align="Begin=1.0"),
+        dict(token_id="0-1", speaker="A", tu_id="0", id="1", span="@nome", form="@nome",
+             type="linguistic", transcription_feats="Anonymized=Yes", align="End=2.0"),
+    ])
+
+    reconcile.reconcile_vert(old_p, new_p, out_p)
+    cols_out, rows_out = reconcile.read_vert(out_p)
+    assert cols_out == new_fields
+    assert rows_out[0]["space_after"] == "SpaceAfter=No"
+    assert rows_out[0]["transcription_feats"] == "Lang=eng"
+    assert rows_out[1]["type"] == "linguistic"
+    assert rows_out[1]["transcription_feats"] == "Anonymized=Yes|NormForm=Nome"

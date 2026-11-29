@@ -40,6 +40,8 @@ class Token:
     variety:    df.tokenvariety = field(init=False, default=df.tokenvariety.none)
     # "$word": a nonce / non-standard form (Nonce=Yes). Not a variety.
     nonce:         bool           = field(init=False, default=False)
+    # "@name": pseudonymised token; type is linguistic, Anonymized=Yes in transcription_feats.
+    anonymized:    bool           = field(init=False, default=False)
 
     # Feature flags
     intonation:    df.intonation  = field(init=False, default=df.intonation.plain)
@@ -136,10 +138,11 @@ class Token:
             self.token_type = df.tokentype.error
             return
 
-        # 1. Anonymized
+        # 1. Anonymized (classified as linguistic; Anonymized=Yes carried in transcription_feats)
         if text.startswith("@"):
             self.form = text
-            self.token_type = df.tokentype.anonymized
+            self.anonymized = True
+            self.token_type = df.tokentype.linguistic
             self._extract_features()
             return
 
@@ -315,6 +318,10 @@ class Token:
 _LANGUAGE_NEUTRAL = (df.tokentype.shortpause | df.tokentype.nonverbalbehavior
                      | df.tokentype.anonymized | df.tokentype.unknown)
 
+
+def _is_language_neutral(tok: Token) -> bool:
+    return tok.anonymized or bool(tok.token_type & _LANGUAGE_NEUTRAL)
+
 _WORD_RE = re.compile(r"['~-]?(\p{L}+:*[-]?)*\p{L}+:*[-'~]?[.,?]?")
 
 
@@ -426,7 +433,7 @@ def tokenize_tu(
         for tok in tokens[foreign_from:]:
             # Pauses, non-verbal tags, anonymized names and unintelligible
             # spans are not speech in any language: keep their type.
-            if tok.token_type & _LANGUAGE_NEUTRAL:
+            if _is_language_neutral(tok):
                 continue
             tok.token_type = df.tokentype.linguistic
             tok.set_language("NO_ISO_CODE")
@@ -435,7 +442,7 @@ def tokenize_tu(
     if df.languagevariation.unspecified in variation_context:
         for tok in tokens:
             # An explicit #word / #*word keeps its own, more specific variety.
-            if tok.token_type & _LANGUAGE_NEUTRAL or tok.variety != df.tokenvariety.none:
+            if _is_language_neutral(tok) or tok.variety != df.tokenvariety.none:
                 continue
             tok.variety = df.tokenvariety.underspecified
 

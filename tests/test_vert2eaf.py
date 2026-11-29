@@ -258,6 +258,7 @@ class TestRoundTripIdempotency:
         for r1, r2 in zip(rows1, rows2):
             assert r1["form"] == r2["form"]
             assert r1["type"] == r2["type"]
-            assert r1["jefferson_feats"] == r2["jefferson_feats"]
+            assert r1["transcription_feats"] == r2["transcription_feats"]
+            assert r1["space_after"] == r2["space_after"]
             assert r1["code_variation"] == r2["code_variation"]
             assert r1["span"] == r2["span"]

@@ -701,7 +701,8 @@ class TestHashUnitLanguageNeutralTokens:
         tu = _tu(text)
         types = {t.form: t.token_type for t in tu.tokens}
         assert types["(.)"] == df.tokentype.shortpause
-        assert types["@sara"] == df.tokentype.anonymized
+        assert types["@sara"] == df.tokentype.linguistic
+        assert next(t for t in tu.tokens if t.form == "@sara").anonymized
         assert types["xxx"] == df.tokentype.unknown
         assert types["((ride_forte))"] == df.tokentype.nonverbalbehavior
         for f in ("(.)", "@sara", "xxx", "((ride_forte))"):

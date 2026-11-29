@@ -67,6 +67,8 @@ from jefferson_feats import (
     format_feats,
     feats_from_span,
     form_from_span,
+    has_space_after_no,
+    row_transcription_feats,
 )
 
 PATCHABLE_COLS = ['span', 'form']
@@ -186,11 +188,14 @@ def read_csv(path: Path) -> dict[str, dict]:
             tid = row['token_id'].strip()
             if not is_subtoken(tid):
                 row = {k: (v or '').strip() for k, v in row.items()}
-                # `space_after` is its own CSV column; fold it back into the
-                # feature string the rest of the script reads SpaceAfter from.
+                # Fold `space_after` into the working feature string if SpaceAfter=No
+                # isn't already there so update_jefferson_feats checks elisions uniformly.
                 if row.get('space_after') == 'SpaceAfter=No':
-                    jf = [x for x in row.get('jefferson_feats', '_').split('|') if x not in ('', '_')]
-                    row['jefferson_feats'] = '|'.join(jf + ['SpaceAfter=No'])
+                    feat_key = 'transcription_feats' if 'transcription_feats' in row else 'jefferson_feats'
+                    jf = [x for x in row.get(feat_key, '_').split('|') if x not in ('', '_')]
+                    if 'SpaceAfter=No' not in jf:
+                        jf.append('SpaceAfter=No')
+                    row[feat_key] = '|'.join(jf)
                 rows[tid] = row
     return rows
 
@@ -398,12 +403,18 @@ def make_added_row(
         next_row=next_row,
     )
 
-    # jefferson_feats for new tokens: span-derived features + Lang from CSV only
+    # transcription_feats / jefferson_feats for new tokens: span-derived features + Lang from CSV
+    feat_col = 'transcription_feats' if 'transcription_feats' in row else 'jefferson_feats'
     span_feats = feats_from_span(row['span'])
-    csv_jf = parse_feats(csv_row.get('jefferson_feats', '_'))
+    csv_jf = parse_feats(row_transcription_feats(csv_row))
     lang_feats = {k: v for k, v in csv_jf.items() if k == 'Lang'}
     span_feats.update(lang_feats)
-    row['jefferson_feats'] = format_feats(span_feats)
+    if 'space_after' in row:
+        row['space_after'] = 'SpaceAfter=No' if has_space_after_no(csv_row) else '_'
+    elif has_space_after_no(csv_row):
+        span_feats['SpaceAfter'] = 'No'
+    if feat_col in row:
+        row[feat_col] = format_feats(span_feats)
     if 'type' in row:
         row['type'] = infer_type(csv_row)
 
@@ -530,7 +541,7 @@ def _build_new_rows(
                 'tu_id': tsv_row.get('tu_id', '?'),
                 'span': tsv_row.get('span', '_'),
                 'form': tsv_row.get('form', '_'),
-                'jefferson_feats': tsv_row.get('jefferson_feats', '_'),
+                'jefferson_feats': row_transcription_feats(tsv_row),
                 'old_row': dict(tsv_row),
                 'notes': notes,
                 # CSV row that absorbed this drop (for the `merge` column)
@@ -590,19 +601,36 @@ def _build_new_rows(
         ):
             new_row['type'] = 'linguistic'
 
-        if 'jefferson_feats' in col_set:
-            old_jf = new_row.get('jefferson_feats', '_')
+        feat_col = (
+            'transcription_feats' if 'transcription_feats' in col_set
+            else ('jefferson_feats' if 'jefferson_feats' in col_set else None)
+        )
+        if feat_col is not None:
+            old_jf = new_row.get(feat_col, '_')
+            old_sa = new_row.get('space_after', '_')
+            combined_old_jf = old_jf
+            if 'space_after' in col_set and old_sa == 'SpaceAfter=No':
+                d_old = parse_feats(old_jf)
+                d_old['SpaceAfter'] = 'No'
+                combined_old_jf = format_feats(d_old)
             new_jf = update_jefferson_feats(
-                tsv_value=old_jf,
-                csv_value=csv_row.get('jefferson_feats', '_'),
+                tsv_value=combined_old_jf,
+                csv_value=row_transcription_feats(csv_row),
                 span_changed=span_changed,
                 new_span=new_row.get('span', '_'),
                 old_span=old_row_snapshot.get('span', '_'),
                 old_form=old_row_snapshot.get('form', ''),
                 new_form=new_row.get('form', ''),
             )
+            if 'space_after' in col_set:
+                d_new = parse_feats(new_jf)
+                new_sa = 'SpaceAfter=No' if d_new.pop('SpaceAfter', None) == 'No' else '_'
+                new_jf = format_feats(d_new)
+                if new_sa != old_sa:
+                    new_row['space_after'] = new_sa
+                    any_content_changed = True
             if new_jf != old_jf:
-                new_row['jefferson_feats'] = new_jf
+                new_row[feat_col] = new_jf
                 any_content_changed = True
 
         prev_kept_row = new_rows[-1] if new_rows else None
@@ -719,7 +747,7 @@ def _build_new_rows(
             'tu_id': new_row.get('tu_id', '?'),
             'span': new_row.get('span', '_'),
             'form': new_row.get('form', '_'),
-            'jefferson_feats': new_row.get('jefferson_feats', '_'),
+            'jefferson_feats': row_transcription_feats(new_row),
             'type': new_row.get('type', '_'),
             'new_row': dict(new_row),
             'notes': notes,
@@ -772,7 +800,7 @@ def build_new_rows(
             drop_items.append({
                 'token_id': r['token_id'], 'tu_id': r.get('tu_id', '_'),
                 'span': r.get('span', '_'), 'form': r.get('form', '_'),
-                'jefferson_feats': r.get('jefferson_feats', '_'),
+                'jefferson_feats': row_transcription_feats(r),
                 'notes': ['❌ syntactic row of a token that no longer exists'],
             })
     return out, change_items, drop_items, add_items

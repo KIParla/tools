@@ -42,6 +42,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from jefferson_feats import row_transcription_feats  # noqa: E402
 from textutil import ENCODING_READ, ENCODING_WRITE  # noqa: E402
 from variety import SYNTACTIC, feats_dict, is_syntactic  # noqa: E402
 
@@ -70,8 +71,8 @@ def read_wip(path: Path) -> tuple[dict[str, dict], dict[str, list[dict]]]:
 
 
 def _dialect(row: dict) -> bool:
-    """``Lang=und`` or ``Dialect=Yes`` in the CSV ``jefferson_feats``."""
-    feats = feats_dict(row.get("jefferson_feats"))
+    """``Lang=und`` or ``Dialect=Yes`` in the CSV feature column."""
+    feats = feats_dict(row_transcription_feats(row))
     return feats.get("Lang") == "und" or feats.get("Dialect") == "Yes"
 
 

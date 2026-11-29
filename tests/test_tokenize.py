@@ -19,7 +19,8 @@ class TestTokenClassification:
     # --- anonymized ---
     def test_anonymized(self):
         t = self._tok("@nome")
-        assert t.token_type == df.tokentype.anonymized
+        assert t.token_type == df.tokentype.linguistic
+        assert t.anonymized is True
         assert t.form == "@nome"
 
     # --- short pause ---

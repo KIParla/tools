@@ -89,34 +89,34 @@ class TestConversationToConll:
         rows = _read_vert(out)
         assert rows[0]["form"] == "ciao"
 
-    def test_intonation_in_jefferson_feats(self, tmp_path):
+    def test_intonation_in_transcription_feats(self, tmp_path):
         t = _make_simple_transcript(["davvero?"])
         out = tmp_path / "test.vert.tsv"
         conversation_to_conll(t, out)
         rows = _read_vert(out)
-        assert "Intonation=Rising" in rows[0]["jefferson_feats"]
+        assert "Intonation=Rising" in rows[0]["transcription_feats"]
 
     def test_falling_intonation_serialized(self, tmp_path):
         t = _make_simple_transcript(["capito."])
         out = tmp_path / "test.vert.tsv"
         conversation_to_conll(t, out)
         rows = _read_vert(out)
-        assert "Intonation=Falling" in rows[0]["jefferson_feats"]
+        assert "Intonation=Falling" in rows[0]["transcription_feats"]
 
     def test_no_intonation_is_underscore(self, tmp_path):
         t = _make_simple_transcript(["ciao"])
         out = tmp_path / "test.vert.tsv"
         conversation_to_conll(t, out)
         rows = _read_vert(out)
-        assert "Intonation" not in rows[0]["jefferson_feats"]
+        assert "Intonation" not in rows[0]["transcription_feats"]
 
     def test_anonymized_token_gets_feature_flag(self, tmp_path):
         t = _make_simple_transcript(["@nome"])
         out = tmp_path / "test.vert.tsv"
         conversation_to_conll(t, out)
         rows = _read_vert(out)
-        assert rows[0]["type"] == "anonymized"
-        assert "Anonymized=Yes" in rows[0]["jefferson_feats"]
+        assert rows[0]["type"] == "linguistic"
+        assert "Anonymized=Yes" in rows[0]["transcription_feats"]
         assert rows[0]["form"] == "@nome"
 
     def test_whitelisted_reduction_is_a_feature_not_a_guess(self, tmp_path):
@@ -132,9 +132,19 @@ class TestConversationToConll:
         rows = _read_vert(out)
         by_form = {r["form"]: r for r in rows}
         assert by_form["cioè"]["guesses"] == "_"
-        assert by_form["cioè"]["jefferson_feats"] == "Reduced=Yes"
+        assert by_form["cioè"]["transcription_feats"] == "Reduced=Yes"
         assert by_form["forse"]["guesses"] == "0-5(0)"
-        assert "Reduced" not in by_form["forse"]["jefferson_feats"]
+        assert "Reduced" not in by_form["forse"]["transcription_feats"]
+
+    def test_space_after_no_in_own_column(self, tmp_path):
+        t = _make_simple_transcript(["l'albero"])
+        out = tmp_path / "test.vert.tsv"
+        conversation_to_conll(t, out)
+        rows = _read_vert(out)
+        assert rows[0]["form"] == "l'"
+        assert rows[0]["space_after"] == "SpaceAfter=No"
+        assert "SpaceAfter" not in rows[0]["transcription_feats"]
+        assert rows[1]["space_after"] == "_"
 
     def test_pace_has_no_group_id_and_two_fast_spans_stay_separate(self, tmp_path):
         t = Transcript("TEST")
@@ -255,10 +265,10 @@ class TestConversationToConll:
         # unit-level flag on every token row of the unit; Language only on the #word
         assert rows[0]["code_variation"] == "ContainsVariation=Yes"
         assert rows[1]["code_variation"] == "ContainsVariation=Yes|Code=Other|Language=NO_ISO_CODE"
-        # none of it is left in jefferson_feats
+        # none of it is left in transcription_feats
         for r in rows:
             for key in ("Variety", "Language", "Nonce", "ContainsVariation"):
-                assert key not in r["jefferson_feats"]
+                assert key not in r["transcription_feats"]
 
     def test_variation_no_without_variety(self, tmp_path):
         t = _make_simple_transcript(["ciao", "mondo"])
@@ -277,14 +287,15 @@ class TestConversationToConll:
         conversation_to_conll(t, out)
         rows = _read_vert(out)
         assert rows[0]["code_variation"] == "Nonce=Yes"
-        assert "Orthography" not in rows[0]["jefferson_feats"]
+        assert "Orthography" not in rows[0]["transcription_feats"]
 
-    def test_lemma_upos_xpos_feats_deprel_are_underscore(self, tmp_path):
+    def test_reserved_annotation_and_segmentation_columns_are_underscore(self, tmp_path):
         t = _make_simple_transcript(["ciao"])
         out = tmp_path / "test.vert.tsv"
         conversation_to_conll(t, out)
         rows = _read_vert(out)
-        for col in ["lemma", "upos", "xpos", "feats", "deprel"]:
+        assert "xpos" not in rows[0] and "meta_label" not in rows[0]
+        for col in ["sent_id", "iu_id", "lemma", "upos", "feats", "head", "deprel"]:
             assert rows[0][col] == "_", f"{col} should be _"
 
 

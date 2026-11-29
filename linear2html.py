@@ -58,6 +58,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from jefferson_feats import has_prosodic_link, has_space_after_no
 from variety import OrthographicMarkers, iter_vert_rows
 
 
@@ -198,7 +199,6 @@ def _append_unit_text(text_jefferson, text_orthographic, row, markers):
     rtype = row.get("type", "")
     span = row.get("span", "")
     form = row.get("form", "")
-    feats = row.get("jefferson_feats", "")
 
     # Variation markers live in the token spans (so the enriched text already
     # has them); for the orthographic text, put the unit-level "# "/"#_ " back
@@ -221,10 +221,10 @@ def _append_unit_text(text_jefferson, text_orthographic, row, markers):
         text_jefferson.append(span)
         text_orthographic.append("".join(c for c in form if c.isalpha()))
 
-    if "ProsodicLink=Yes" in feats:
+    if has_prosodic_link(row):
         text_jefferson.append("=")
         text_orthographic.append(" ")
-    elif "SpaceAfter=No" not in feats:
+    elif not has_space_after_no(row):
         text_jefferson.append(" ")
         text_orthographic.append(" ")
 

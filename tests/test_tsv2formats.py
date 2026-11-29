@@ -34,6 +34,26 @@ def test_tsv2linear_writes_jefferson_and_orthographic_outputs(tmp_path):
     assert orthographic == "SPK1\tciao come stai\nSPK2\txxx ab\n"
 
 
+def test_tsv2linear_reads_transcription_feats_and_space_after_columns(tmp_path):
+    input_path = tmp_path / "new.vert.tsv"
+    input_path.write_text(
+        "\n".join([
+            "tu_id\tspeaker\ttype\tspan\tform\ttranscription_feats\tspace_after",
+            "0\tSPK1\tlinguistic\tl'\tl'\t_\tSpaceAfter=No",
+            "0\tSPK1\tlinguistic\talbero\talbero\t_\t_",
+            "0\tSPK1\tlinguistic\tche\tche\tProsodicLink=Yes\t_",
+            "0\tSPK1\tlinguistic\tbello\tbello\t_\t_",
+        ]),
+        encoding="utf-8",
+    )
+    out_jeff, out_ortho = tmp_path / "jeff", tmp_path / "ortho"
+    out_jeff.mkdir()
+    out_ortho.mkdir()
+    tsv2formats.tsv2linear([input_path], out_jeff, out_ortho)
+    assert (out_jeff / "new.txt").read_text(encoding="utf-8") == "SPK1\tl'albero che=bello\n"
+    assert (out_ortho / "new.txt").read_text(encoding="utf-8") == "SPK1\tl'albero che bello\n"
+
+
 def _linear(tmp_path, rows):
     """Run tsv2linear on vert rows given as (tu_id, speaker, type, span, form, variation_feats)."""
     header = "tu_id\tspeaker\ttype\tspan\tform\tcode_variation\tjefferson_feats"

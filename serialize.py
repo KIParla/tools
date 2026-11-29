@@ -25,6 +25,7 @@ from typing import Optional
 
 import dataflags as df
 from data import Transcript, TranscriptionUnit
+from jefferson_feats import has_prosodic_link, has_space_after_no, row_transcription_feats
 from textutil import nfc, ENCODING_READ, ENCODING_WRITE
 from variety import iter_vert_rows
 
@@ -35,9 +36,9 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 VERT_FIELDNAMES = [
-    "token_id", "speaker", "tu_id", "id", "span",
-    "form", "lemma", "upos", "xpos", "feats", "deprel",
-    "type", "meta_label", "code_variation", "jefferson_feats",
+    "token_id", "speaker", "tu_id", "sent_id", "iu_id", "id", "span",
+    "form", "lemma", "upos", "feats", "head", "deprel",
+    "type", "code_variation", "transcription_feats", "space_after",
     "align", "prolongations", "pace", "guesses", "overlaps",
 ]
 
@@ -147,8 +148,8 @@ def _variation_feats(tok, tu) -> str:
     return "|".join(parts) if parts else "_"
 
 
-def _jefferson_feats(tok) -> str:
-    """Render the pipe-separated jefferson_feats string for one token."""
+def _transcription_feats(tok) -> str:
+    """Render the pipe-separated transcription_feats string for one token."""
     parts = []
 
     if tok.intonation != df.intonation.plain:
@@ -167,13 +168,10 @@ def _jefferson_feats(tok) -> str:
     if tok.prosodiclink:
         parts.append("ProsodicLink=Yes")
 
-    if not tok.spaceafter:
-        parts.append("SpaceAfter=No")
-
     if tok.pauseafter:
         parts.append("PauseAfter=Yes")
 
-    if tok.token_type == df.tokentype.anonymized:
+    if tok.anonymized or tok.token_type == df.tokentype.anonymized:
         parts.append("Anonymized=Yes")
 
     if tok.volume is not None:
@@ -183,6 +181,9 @@ def _jefferson_feats(tok) -> str:
         parts.append(f"Syllables={tok.syllables}")
 
     return "|".join(parts) if parts else "_"
+
+
+_jefferson_feats = _transcription_feats
 
 
 def _align(tok, tu) -> str:
@@ -247,26 +248,28 @@ def conversation_to_conll(transcript: Transcript, output_path: Path, sep: str = 
                 continue
             for tok_idx, tok in enumerate(tu.tokens):
                 row: dict = {
-                    "token_id":      f"{tu.tu_id}-{tok_idx}",
-                    "speaker":       tu.speaker,
-                    "tu_id":         tu.tu_id,
-                    "id":            tok_idx,
-                    "span":          tu.token_span_text(tok),
-                    "form":          tok.form,
-                    "lemma":         "_",
-                    "upos":          "_",
-                    "xpos":          "_",
-                    "feats":         "_",
-                    "deprel":        "_",
-                    "type":          tok.token_type.name,
-                    "meta_label":    "_",
-                    "code_variation": _variation_feats(tok, tu),
-                    "jefferson_feats": _jefferson_feats(tok),
-                    "align":         _align(tok, tu),
-                    "prolongations": _prolongations(tok),
-                    "pace":          _pace(tok),
-                    "guesses":       _span_field(tok.guesses),
-                    "overlaps":      _span_field(tok.overlaps),
+                    "token_id":            f"{tu.tu_id}-{tok_idx}",
+                    "speaker":             tu.speaker,
+                    "tu_id":               tu.tu_id,
+                    "sent_id":             "_",
+                    "iu_id":               "_",
+                    "id":                  tok_idx,
+                    "span":                tu.token_span_text(tok),
+                    "form":                tok.form,
+                    "lemma":               "_",
+                    "upos":                "_",
+                    "feats":               "_",
+                    "head":                "_",
+                    "deprel":              "_",
+                    "type":                tok.token_type.name,
+                    "code_variation":      _variation_feats(tok, tu),
+                    "transcription_feats": _transcription_feats(tok),
+                    "space_after":         "_" if tok.spaceafter else "SpaceAfter=No",
+                    "align":               _align(tok, tu),
+                    "prolongations":       _prolongations(tok),
+                    "pace":                _pace(tok),
+                    "guesses":             _span_field(tok.guesses),
+                    "overlaps":            _span_field(tok.overlaps),
                 }
                 writer.writerow(row)
 
@@ -302,7 +305,7 @@ def build_json(transcript: Transcript) -> dict:
         spk["tokens"]          = spk.get("tokens", 0) + len(tu.tokens)
         spk["tokens-ling"]     = spk.get("tokens-ling", 0)     + sum(1 for t in tu.tokens if df.tokentype.linguistic     in t.token_type)
         spk["tokens-unk"]      = spk.get("tokens-unk", 0)      + sum(1 for t in tu.tokens if df.tokentype.unknown        in t.token_type)
-        spk["tokens-anonym"]   = spk.get("tokens-anonym", 0)   + sum(1 for t in tu.tokens if df.tokentype.anonymized     in t.token_type)
+        spk["tokens-anonym"]   = spk.get("tokens-anonym", 0)   + sum(1 for t in tu.tokens if t.anonymized or df.tokentype.anonymized in t.token_type)
         spk["tokens-nvb"]      = spk.get("tokens-nvb", 0)      + sum(1 for t in tu.tokens if df.tokentype.nonverbalbehavior in t.token_type)
         spk["tokens-pause"]    = spk.get("tokens-pause", 0)    + sum(1 for t in tu.tokens if df.tokentype.shortpause     in t.token_type)
         spk["tokens-err"]      = spk.get("tokens-err", 0)      + sum(1 for t in tu.tokens if df.tokentype.error          in t.token_type)
@@ -562,10 +565,9 @@ def vert_to_linear_rows(vert_path) -> list[dict]:
                 text_parts.append(tok.get("span", "") or "")
                 if i == len(tok_rows) - 1:
                     continue
-                feats = tok.get("jefferson_feats", "") or ""
-                if "SpaceAfter=No" in feats:
+                if has_space_after_no(tok):
                     continue
-                elif "ProsodicLink=Yes" in feats:
+                elif has_prosodic_link(tok):
                     text_parts.append("=")
                 else:
                     text_parts.append(" ")
@@ -923,9 +925,9 @@ def conll2conllu(filename, output_filename):
                     "FORM": token["form"],
                     "LEMMA": token["lemma"],
                     "UPOS": token["upos"],
-                    "XPOS": token["xpos"],
+                    "XPOS": token.get("xpos", "_"),
                     "FEATS": token["feats"],
-                    "HEAD": "_",
+                    "HEAD": token.get("head", "_"),
                     "DEPREL": "_",
                     "DEPS": "_",
                     "MISC": "_",
@@ -950,16 +952,18 @@ def conll2conllu(filename, output_filename):
                     metadata["speaker"] = token["speaker"]
 
                 if token["deprel"] != "_":
-                    deprel, head = token["deprel"].rsplit(":", 1)
-                    conllu_tok["HEAD"] = int(head)
-                    conllu_tok["DEPREL"] = deprel
+                    if ":" in token["deprel"] and conllu_tok["HEAD"] == "_":
+                        deprel, head = token["deprel"].rsplit(":", 1)
+                        conllu_tok["HEAD"] = int(head)
+                        conllu_tok["DEPREL"] = deprel
+                    else:
+                        conllu_tok["DEPREL"] = token["deprel"]
 
                 if token["span"] != "_":
-                    jf = token["jefferson_feats"]
-                    if "ProsodicLink" in jf:
+                    if has_prosodic_link(token):
                         metadata["text"] = metadata["text"][:-1] + token["form"] + " "
                         metadata["jefferson_text"] = metadata["jefferson_text"][:-1] + "=" + token["span"] + " "
-                    elif "SpaceAfter" in jf:
+                    elif has_space_after_no(token):
                         metadata["text"] += token["form"]
                         metadata["jefferson_text"] += token["span"]
                     else:
@@ -969,13 +973,15 @@ def conll2conllu(filename, output_filename):
                 feats = {}
                 if token["token_id"] != "_":
                     feats["KID"] = token["token_id"]
-                for field in ["jefferson_feats", "meta_label", "align"]:
-                    if token[field] != "_":
-                        for element in token[field].split("|"):
+                for source in (row_transcription_feats(token), token.get("meta_label", "_"), token.get("align", "_")):
+                    if source and source != "_":
+                        for element in source.split("|"):
                             element = element.strip()
-                            if element:
+                            if element and "=" in element:
                                 k, v = element.split("=", 1)
                                 feats[k] = v
+                if has_space_after_no(token):
+                    feats["SpaceAfter"] = "No"
                 if token["type"] == "error":
                     feats["Type"] = token["type"]
                 if token["prolongations"] not in ("_", ""):

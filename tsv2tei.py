@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from jefferson_feats import has_space_after_no, row_transcription_feats
 from variety import feat_value, feats_dict, iter_vert_rows
 
 TEI_NS = "http://www.tei-c.org/ns/1.0"
@@ -240,7 +241,7 @@ def _add_token(parent: ET.Element, tok: dict, unit_id: str, idx: int) -> ET.Elem
     Does NOT handle PauseAfter — caller must insert <pause> after if needed.
     """
     tok_type = tok.get("type", "linguistic")
-    jf = _parse_kv(tok.get("jefferson_feats", "_"))
+    jf = _parse_kv(row_transcription_feats(tok))
 
     if tok_type == "shortpause":
         return _sub(parent, "pause", dur="short")
@@ -252,7 +253,7 @@ def _add_token(parent: ET.Element, tok: dict, unit_id: str, idx: int) -> ET.Elem
         desc.text = nvb
         return vocal
 
-    if tok_type == "anonymized":
+    if tok_type == "anonymized" or jf.get("Anonymized") == "Yes":
         tok_id = tok.get("token_id", f"{unit_id}_{idx}")
         w = _sub(parent, "w", **{f"{X}id": f"w{tok_id}", "type": "anonymized"})
         w.text = tok.get("form", "_")
@@ -280,7 +281,7 @@ def _add_token(parent: ET.Element, tok: dict, unit_id: str, idx: int) -> ET.Elem
     if tok.get("guesses", "_") != "_":
         attribs["cert"] = "low"
 
-    if jf.get("SpaceAfter") == "No":
+    if has_space_after_no(tok):
         attribs["join"] = "right"
 
     rend = []
@@ -357,10 +358,10 @@ def _build_annotation_block(
     while i < len(tokens):
         tok = tokens[i]
         tok_type = tok.get("type", "linguistic")
-        jf = _parse_kv(tok.get("jefferson_feats", "_"))
+        jf = _parse_kv(row_transcription_feats(tok))
 
         # Shortpause / NVB / anonymized — no shift tracking needed
-        if tok_type in ("shortpause", "nonverbalbehavior", "anonymized"):
+        if tok_type in ("shortpause", "nonverbalbehavior", "anonymized") or jf.get("Anonymized") == "Yes":
             _add_token(u, tok, unit_id, word_counter)
             word_counter += 1
             i += 1
@@ -592,8 +593,8 @@ def _build_tei_header(
 # Maps TSV column name → TEI spanGrp @type value.
 # Add entries here as new annotation layers are introduced in the pipeline.
 SPAN_LAYERS: dict[str, str] = {
-    # "sent_id": "sentences",
-    # "iu_id":   "intonation-units",
+    "sent_id": "sentences",
+    "iu_id":   "intonation-units",
 }
 
 
@@ -697,7 +698,8 @@ def vert2tei(
     for ab_idx, (unit_id, tokens) in enumerate(units):
         for idx, tok in enumerate(tokens):
             tok_type = tok.get("type", "linguistic")
-            if tok_type not in ("shortpause", "nonverbalbehavior", "anonymized"):
+            jf_str = row_transcription_feats(tok)
+            if tok_type not in ("shortpause", "nonverbalbehavior", "anonymized") and "Anonymized=Yes" not in jf_str:
                 tok_id = tok.get("token_id", f"{unit_id}_{idx}")
                 tok_ids[(unit_id, idx)] = f"w{tok_id}"
         ab = _build_annotation_block(unit_id, tokens, ts_map, ab_idx)

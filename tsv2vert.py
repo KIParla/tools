@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlencode
 from xml.sax.saxutils import escape
+from jefferson_feats import has_space_after_no, row_transcription_feats
 from textutil import ENCODING_READ, ENCODING_WRITE
 from registry_attrs import TOKEN, common_attributes
 from variety import iter_vert_rows, row_contains_variation, row_nonce, row_variety
@@ -160,12 +161,7 @@ def normalize_multivalue_value(value):
     return ",".join(parts)
 
 
-def has_space_after_no(row):
-    """Return True when a TSV row marks the token as glued to the next one."""
-    for value in row.values():
-        if value and "SpaceAfter=No" in value:
-            return True
-    return False
+# has_space_after_no is imported from jefferson_feats (checks space_after and transcription_feats).
 
 
 # Upper bounds (minutes, exclusive) and labels of the duration bands. The labels
@@ -265,7 +261,7 @@ def is_nvb(row):
 
 
 def is_anonymized(row):
-    return row.get("type") == "anonymized" or "Anonymized=Yes" in (row.get("jefferson_feats") or "")
+    return row.get("type") == "anonymized" or "Anonymized=Yes" in row_transcription_feats(row)
 
 
 def nvb_descr(form):

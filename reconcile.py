@@ -49,16 +49,18 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from jefferson_feats import format_feats, parse_feats, row_transcription_feats
 from textutil import ENCODING_READ, ENCODING_WRITE  # noqa: E402
 from variety import is_syntactic  # noqa: E402
 
 TOLERANCE = 0.002  # seconds: align keeps three decimals, ELAN works in milliseconds
 
 # columns that exist only in the tsv (the .eaf cannot carry them)
-ANNOTATION_COLUMNS = ("lemma", "upos", "xpos", "feats", "deprel", "meta_label")
+ANNOTATION_COLUMNS = ("lemma", "upos", "feats", "head", "deprel", "sent_id", "iu_id")
+_LEGACY_ANNOTATION_COLUMNS = ("xpos", "meta_label")
 # `Key=` entries of the pipe-separated columns that are not derived from the span
-KEPT_FEATURES = ("Language", "Lang")
-FEATURE_COLUMNS = ("code_variation", "jefferson_feats")
+KEPT_FEATURES = ("Language", "Lang", "NormForm")
+FEATURE_COLUMNS = ("code_variation", "transcription_feats", "jefferson_feats")
 # columns the new file always provides, even for unchanged tokens
 FROM_NEW = ("speaker", "align", "overlaps")
 
@@ -76,7 +78,7 @@ def read_vert(path: Path) -> tuple[list[str], list[dict]]:
 def write_vert(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
     with open(path, "w", encoding=ENCODING_WRITE, newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames, delimiter="\t",
-                                restval="_", lineterminator="\n")
+                                restval="_", extrasaction="ignore", lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -231,12 +233,25 @@ def _align_value(old_align: str, new_align: str, keep: set[str]) -> str:
 
 
 def _keep_old(old_row: dict, new_row: dict, tu_id: int, keep: set[str] = frozenset()) -> dict:
-    row = dict(old_row)
+    row = {**new_row, **old_row}
     for col in FROM_NEW:
         if col == "align":
             row[col] = _align_value(old_row.get("align", "_"), new_row.get("align", "_"), keep)
         else:
             row[col] = new_row.get(col, "_")
+    # Upgrade legacy schema columns cleanly when new_row uses transcription_feats / space_after.
+    if "transcription_feats" in new_row and "transcription_feats" not in old_row:
+        old_jf = parse_feats(old_row.get("jefferson_feats", "_"))
+        old_sa = old_jf.pop("SpaceAfter", None)
+        old_meta = parse_feats(old_row.get("meta_label", "_"))
+        for k, v in old_meta.items():
+            if k not in old_jf:
+                old_jf[k] = v
+        row["transcription_feats"] = format_feats(old_jf)
+        if "space_after" in new_row and "space_after" not in old_row:
+            row["space_after"] = "SpaceAfter=No" if old_sa == "No" else "_"
+    if old_row.get("type") == "anonymized" and new_row.get("type") == "linguistic":
+        row["type"] = "linguistic"
     row["tu_id"] = str(tu_id)
     return row
 
@@ -247,10 +262,19 @@ def _replace(old_row: dict, new_row: dict, tu_id: int, keep: set[str] = frozense
     row["tu_id"] = str(tu_id)
     row["token_id"] = old_row["token_id"]
     if old_row.get("form") == new_row.get("form"):
-        for col in ANNOTATION_COLUMNS:
-            row[col] = old_row.get(col, "_")
+        for col in ANNOTATION_COLUMNS + _LEGACY_ANNOTATION_COLUMNS:
+            if col in new_row:
+                row[col] = old_row.get(col, "_")
     for col in FEATURE_COLUMNS:
-        row[col] = _merge_features(old_row.get(col, "_"), new_row.get(col, "_"))
+        if col not in new_row:
+            continue
+        old_val = row_transcription_feats(old_row) if col == "transcription_feats" else old_row.get(col, "_")
+        merged = _merge_features(old_val, new_row.get(col, "_"))
+        if col == "transcription_feats" and "space_after" in new_row:
+            d = parse_feats(merged)
+            d.pop("SpaceAfter", None)
+            merged = format_feats(d)
+        row[col] = merged
     return row
 
 

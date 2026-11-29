@@ -170,3 +170,24 @@ def form_from_span(span: str) -> str | None:
     text = re.sub(r':+', '', text)
 
     return text.lower()
+
+
+def row_transcription_feats(row: dict) -> str:
+    """Return ``transcription_feats`` (or legacy ``jefferson_feats``), ``'_'`` if absent."""
+    for key in ('transcription_feats', 'jefferson_feats'):
+        val = row.get(key)
+        if val not in (None, '', '_'):
+            return val
+    return '_'
+
+
+def has_space_after_no(row: dict) -> bool:
+    """True when ``SpaceAfter=No`` is set in ``space_after`` or ``transcription_feats``."""
+    if (row.get('space_after') or '').strip() == 'SpaceAfter=No':
+        return True
+    return 'SpaceAfter=No' in row_transcription_feats(row)
+
+
+def has_prosodic_link(row: dict) -> bool:
+    """True when ``ProsodicLink=Yes`` is set in ``transcription_feats``."""
+    return 'ProsodicLink=Yes' in row_transcription_feats(row)

@@ -899,3 +899,29 @@ def test_elision_replaced_by_full_word_loses_space_after_no(tmp_path):
     patch = patch_path.read_text(encoding="utf-8")
     assert "+0-0\tSPK1\t0\tcioè\tcioè\tlinguistic\t_\t" in patch
     assert "SpaceAfter" not in "".join(l for l in patch.splitlines() if l.startswith("+"))
+
+
+def test_patch_splits_space_after_on_new_schema_tsv(tmp_path):
+    """New-schema TSVs write SpaceAfter=No only to `space_after`, not `transcription_feats`."""
+    tsv_header = "token_id\tspeaker\ttu_id\tsent_id\tiu_id\tid\tspan\tform\tlemma\tupos\tfeats\thead\tdeprel\ttype\tcode_variation\ttranscription_feats\tspace_after\talign\tprolongations\tpace\tguesses\toverlaps"
+    csv_header = "token_id,speaker,tu_id,id,span,form,lemma,upos,transcription_feats,space_after"
+    tsv_path = tmp_path / "CONV001.vert.tsv"
+    csv_path = tmp_path / "wip" / "KIP" / "CONV001.csv"
+    csv_path.parent.mkdir(parents=True)
+    patch_path = tmp_path / "CONV001.vert.tsv.patch"
+    write_crlf(tsv_path, tsv_header, [
+        "0-0\tSPK1\t0\t_\t_\t0\tc'\tc'\t_\t_\t_\t_\t_\tlinguistic\t_\t_\tSpaceAfter=No\tBegin=0.0\t_\t_\t_\t_",
+        "0-1\tSPK1\t0\t_\t_\t1\tè\tè\t_\t_\t_\t_\t_\tlinguistic\t_\t_\t_\tEnd=1.0\t_\t_\t_\t_",
+    ])
+    write_csv(csv_path, csv_header, [
+        "0-0,SPK1,0,0,cioè.,cioè,cioè,CCONJ,_,_",
+        "0-1,SPK1,0,1,è,è,essere,AUX,_,_",
+    ])
+
+    make_patch.make_patch(str(csv_path), str(tsv_path), str(patch_path))
+
+    patch = patch_path.read_text(encoding="utf-8")
+    added_0 = [l for l in patch.splitlines() if l.startswith("+0-0\t")][0].split("\t")
+    col_idx = {name: i for i, name in enumerate(tsv_header.split("\t"))}
+    assert added_0[col_idx["transcription_feats"]] == "Intonation=Falling"
+    assert added_0[col_idx["space_after"]] == "_"

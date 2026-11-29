@@ -3,6 +3,7 @@ import sys
 import re
 import os
 import pathlib
+from jefferson_feats import has_prosodic_link, has_space_after_no
 from textutil import ENCODING_READ, ENCODING_WRITE
 from variety import OrthographicMarkers, iter_vert_rows
 
@@ -75,10 +76,10 @@ def tsv2linear(input_files_paths, output_jefferson_path, output_orthographic_pat
 					text_jefferson.append(row['span'])
 					text_orthographic.append(''.join(c for c in row['form'] if c.isalpha()))
 
-				if 'ProsodicLink=Yes' in row['jefferson_feats']:
+				if has_prosodic_link(row):
 					text_jefferson.append('=')
 					text_orthographic.append(' ')
-				elif 'SpaceAfter=No' not in row['jefferson_feats']:
+				elif not has_space_after_no(row):
 					text_jefferson.append(' ')
 					text_orthographic.append(' ')
 

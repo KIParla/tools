@@ -20,7 +20,8 @@ class TestIsAnonymized:
         assert is_anonymized(_vert_row(type="anonymized"))
 
     def test_true_for_anonymized_feature_flag(self):
-        assert is_anonymized(_vert_row(type="linguistic", jefferson_feats="Anonymized=Yes"))
+        assert is_anonymized(_vert_row(type="linguistic", transcription_feats="Anonymized=Yes"))
+        assert is_anonymized(_vert_row(type="linguistic") | {"jefferson_feats": "Anonymized=Yes"})
 
     def test_false_otherwise(self):
         assert not is_anonymized(_vert_row(type="linguistic"))
@@ -35,8 +36,8 @@ class TestConvertFileStripsAtPrefix(object):
             writer.writeheader()
             writer.writerow(_vert_row(
                 token_id="0-0", speaker="SPK0", tu_id="0", id="0",
-                form="@nome", type="anonymized",
-                jefferson_feats="Anonymized=Yes", align="Begin=0.0|End=1.0",
+                form="@nome", type="linguistic",
+                transcription_feats="Anonymized=Yes", align="Begin=0.0|End=1.0",
             ))
 
         conversations_path = tmp_path / "conversations.tsv"
@@ -164,16 +165,20 @@ class TestSpanAttribute:
 
     def test_span_written_for_tokens_and_syntactic_rows_skipped(self, tmp_path):
         v = _vertical(tmp_path, [
-            dict(span="(i)nso:mma,", form="insomma", jefferson_feats="Intonation=WeaklyRising"),
-            dict(span="@nome.", form="@nome", type="anonymized", jefferson_feats="Anonymized=Yes"),
+            dict(span="(i)nso:mma,", form="insomma", transcription_feats="Intonation=WeaklyRising"),
+            dict(span="@nome.", form="@nome", type="linguistic", transcription_feats="Anonymized=Yes"),
+            dict(span="l'", form="l'", space_after="SpaceAfter=No"),
+            dict(span="anno", form="anno"),
             dict(span="_", form="dopo"),
             dict(span="_", form="scriver", type="syntactic"),
         ])
         toks = {t[1]: t for t in _token_lines(v) if t[1].startswith("0-")}
         assert toks["0-0"][:3] == ["insomma", "0-0", "(i)nso:mma,"]
         assert toks["0-1"][:3] == ["nome", "0-1", "@nome."]
-        assert toks["0-2"][:3] == ["dopo", "0-2", ""]
-        assert "0-3" not in toks
+        assert toks["0-2"][:3] == ["l'", "0-2", "l'"]
+        assert "<g/>" in v
+        assert toks["0-4"][:3] == ["dopo", "0-4", ""]
+        assert "0-5" not in toks
 
     def test_span_kept_in_aggregate_projection(self, tmp_path):
         keep = {"token": ["word", "token_id", "span", "lemma", "upos"],
