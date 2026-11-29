@@ -30,7 +30,7 @@
     "align": { "null": "_",
       "dc:description": "Begin=X / End=X / Begin=X|End=X for the first/last token of a TU." },
     "prolongations": { "null": "_", "dc:description": "e.g. 3x2,7x1 (char_pos x length pairs)." },
-    "pace": { "null": "_", "dc:description": "Slow=0-5(0),... / Fast=..." },
+    "pace": { "null": "_", "dc:description": "Slow=0-5,... / Fast=..." },
     "guesses": { "null": "_",
       "dc:description": "0-3(0),... — genuine 'hard to understand' spans only; see PIPELINE.md for the reduction_words whitelist interaction." },
     "overlaps": { "null": "_" }

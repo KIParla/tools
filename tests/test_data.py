@@ -226,6 +226,20 @@ class TestAddTokenFeatures:
         assert [t.orig_text for t in fast] == [">dice<"]
         assert list(fast[0].fast_pace.values()) == [(0, 4)]
 
+    def test_two_fast_spans_do_not_make_middle_words_slow(self):
+        tu = self._make(">non è che son< particolarmente >legato a torino<")
+        tu.add_token_features()
+        assert not any(t.slow_pace for t in tu.tokens)
+        assert [t.form for t in tu.tokens if t.fast_pace] == [
+            "non", "è", "che", "son", "legato", "a", "torino",
+        ]
+
+    def test_two_slow_spans_do_not_make_middle_words_fast(self):
+        tu = self._make("<uno due> parola <tre quattro>")
+        tu.add_token_features()
+        assert not any(t.fast_pace for t in tu.tokens)
+        assert [t.form for t in tu.tokens if t.slow_pace] == ["uno", "due", "tre", "quattro"]
+
     def test_whitelisted_reduction_sets_reduced_flag(self):
         tu = TranscriptionUnit(0, "S", 0, 1, 1, "c(io)è ciao",
                                 cfg={"reduction_words": ["cioè"]})

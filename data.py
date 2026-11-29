@@ -24,7 +24,8 @@ import regex as re
 import dataflags as df
 from normalize import (
     validate_and_normalize, hash_unit_space, check_normal_parentheses, meta_tag,
-    _mask_non_guess_parens, is_reduction_candidate_span as _is_reduction_candidate_span,
+    extract_pace_spans, _mask_non_guess_parens,
+    is_reduction_candidate_span as _is_reduction_candidate_span,
 )
 from textutil import nfc
 from tokens import Token, tokenize_tu
@@ -176,14 +177,7 @@ class TranscriptionUnit:
 
         # 2f. Span position extraction on the normalized annotation.
         if "<" in self.annotation and not self.errors.get("UNBALANCED_PACE"):
-            self.slow_pace_spans = [
-                (m.start(), m.end())
-                for m in re.finditer(r"<[^<>]*>", self.annotation)
-            ]
-            self.fast_pace_spans = [
-                (m.start(), m.end())
-                for m in re.finditer(r">[^<>]*<", self.annotation)
-            ]
+            self.slow_pace_spans, self.fast_pace_spans = extract_pace_spans(self.annotation)
 
         if "°" in self.annotation and not self.errors.get("UNBALANCED_DOTS"):
             self.low_volume_spans = [

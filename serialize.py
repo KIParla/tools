@@ -202,8 +202,8 @@ def _prolongations(tok) -> str:
 
 
 def _pace(tok) -> str:
-    slow = [f"{cs}-{ce}({sid})" for sid, (cs, ce) in tok.slow_pace.items()]
-    fast = [f"{cs}-{ce}({sid})" for sid, (cs, ce) in tok.fast_pace.items()]
+    slow = [f"{cs}-{ce}" for cs, ce in tok.slow_pace.values()]
+    fast = [f"{cs}-{ce}" for cs, ce in tok.fast_pace.values()]
     if not slow and not fast:
         return "_"
     parts = []

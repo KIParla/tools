@@ -136,6 +136,18 @@ class TestConversationToConll:
         assert by_form["forse"]["guesses"] == "0-5(0)"
         assert "Reduced" not in by_form["forse"]["jefferson_feats"]
 
+    def test_pace_has_no_group_id_and_two_fast_spans_stay_separate(self, tmp_path):
+        t = Transcript("TEST")
+        tu = TranscriptionUnit(0, "SPK0", 0.0, 2.0, 2.0, "sostan>zialmente< parola >veloce<")
+        tu.tokenize()
+        tu.add_token_features()
+        t.add(tu)
+        t.sort()
+        out = tmp_path / "test.vert.tsv"
+        conversation_to_conll(t, out)
+        rows = _read_vert(out)
+        assert [r["pace"] for r in rows] == ["Fast=6-15", "_", "Fast=0-6"]
+
     def test_overlaps_field_nvb_and_shortpause_get_X_sentinel(self, tmp_path):
         """NVB/shortpause tokens participating in a genuine overlap get the
         "X" sentinel in the overlaps column ("X(id)"), not a char range --
