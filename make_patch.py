@@ -478,6 +478,9 @@ def make_added_row(
         row['space_after'] = 'SpaceAfter=No' if has_space_after_no(csv_row) else '_'
     elif has_space_after_no(csv_row):
         span_feats['SpaceAfter'] = 'No'
+    if has_space_after_no(csv_row):
+        # Match update_jefferson_feats: SpaceAfter=No marks an elision, not a truncated word.
+        span_feats.pop('Truncated', None)
     if feat_col in row:
         row[feat_col] = format_feats(span_feats)
     if 'type' in row:
