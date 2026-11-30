@@ -108,3 +108,12 @@ class TestEmptyAndNone:
 
     def test_underscore_placeholder(self):
         assert feats_from_span("_") == {}
+
+    def test_shortpause_and_nvb_do_not_trigger_intonation(self):
+        assert feats_from_span("(.)") == {}
+        assert feats_from_span("[(.)") == {}
+        assert feats_from_span("[(.)]") == {}
+        assert feats_from_span("{P}") == {}
+        assert feats_from_span("((ride.))") == {}
+        assert feats_from_span("[((RIDE))]") == {}
+        assert feats_from_span("°(.)°") == {"Volume": "Low"}

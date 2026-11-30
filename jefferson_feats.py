@@ -83,6 +83,17 @@ def feats_from_span(span: str) -> dict[str, str]:
     if '°' in span:
         feats['Volume'] = 'Low'
 
+    # Shortpause ((.) / {P}) and nonverbalbehavior (((...)) / {...}) carry no
+    # word-level Intonation/Interrupted/Truncated/Volume=High features (checked
+    # before the generic bracket strip below, mirroring tokens.Token._classify).
+    marker_stripped = re.sub(r'[°\[\]<>]', '', span.strip())
+    if (
+        marker_stripped in ('(.)', '{P}')
+        or (marker_stripped.startswith('((') and marker_stripped.endswith('))'))
+        or (marker_stripped.startswith('{') and marker_stripped.endswith('}'))
+    ):
+        return feats
+
     # Strip °, overlap brackets, guess parens, pace markers and variation
     # prefixes for further analysis — these are structural position/prefix
     # markers, not content, and can otherwise hide the actual trailing/
