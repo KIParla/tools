@@ -43,7 +43,7 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 MODULES = ["KIP", "KIPasti", "ParlaBO", "ParlaTO", "ParlaBZ", "Stra-ParlaBO", "Stra-ParlaTO"]
-ANNOTATION_LEVELS_URL = "https://kiparla.github.io/docs-site/portal/1.0/nosketch/annotation-levels.html"
+ANNOTATION_LEVELS_URL = "https://kiparla.github.io/kiparla-docs/core/annotation/levels.html"
 ARTIFACTS_URL = "https://kiparla.github.io/KIParla-artifacts"
 
 
