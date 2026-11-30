@@ -182,6 +182,8 @@ def test_triage_report_filters_anonymizations_and_groups_warnings(tmp_path):
     assert "[TOWN_NAME]" not in triage_head
     assert "unbalanced <>" in triage_head
     assert "CONV002.csv#L" in triage_head
+    assert "file://" not in md_text
+    assert "file://" not in applied_out.read_text(encoding="utf-8")
     assert "applied-recap.md" in spot_tail
     assert "<details>" in applied_out.read_text(encoding="utf-8")
 
