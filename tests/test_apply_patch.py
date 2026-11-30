@@ -169,16 +169,21 @@ def test_triage_report_filters_anonymizations_and_groups_warnings(tmp_path):
     assert "1-1..1-2 (2 tok)" in del_items[0].token_id
 
     md_out = tmp_path / "check-recap.md"
+    applied_out = tmp_path / "applied-recap.md"
     tsv_out = tmp_path / "check-items.tsv"
-    apply_patch.write_report_md([res], md_out, title="Test Report")
+    apply_patch.write_applied_report_md([res], applied_out, title="Applied Test")
+    apply_patch.write_report_md([res], md_out, title="Test Report", applied_report_path=applied_out)
     apply_patch.write_report_tsv([res], tsv_out)
 
     md_text = md_out.read_text(encoding="utf-8")
-    assert "(+1 anon)" in md_text
-    assert "`dalle`" in md_text and "`delle`" in md_text
-    assert "[TOWN_NAME]" not in md_text
-    assert "unbalanced <>" in md_text
-    assert "CONV002.csv#L" in md_text
+    triage_head, spot_tail = md_text.split("## Spot-check sample of auto-applied edits")
+    assert "(+1 anon)" in triage_head
+    assert "`dalle`" in triage_head and "`delle`" in triage_head
+    assert "[TOWN_NAME]" not in triage_head
+    assert "unbalanced <>" in triage_head
+    assert "CONV002.csv#L" in triage_head
+    assert "applied-recap.md" in spot_tail
+    assert "<details>" in applied_out.read_text(encoding="utf-8")
 
     tsv_lines = tsv_out.read_text(encoding="utf-8").splitlines()
     assert len(tsv_lines) == 1 + len(res.check_items)

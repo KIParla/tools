@@ -23,6 +23,7 @@ import csv
 import re
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -58,6 +59,22 @@ class CheckItem:
 
 
 @dataclass
+class AutoEdit:
+    kind: str           # "add" | "drop" | "span_form" | "feature" | "pos_refresh"
+    file_name: str
+    tsv_path: Path
+    csv_path: Path | None
+    tu_id: str
+    token_id: str
+    csv_line: int | None
+    tsv_line: int | None
+    summary: str
+    pattern: str = ""
+    before_unit: str = ""
+    after_unit: str = ""
+
+
+@dataclass
 class ApplyResult:
     tsv_path: Path
     module_name: str = ""
@@ -72,6 +89,7 @@ class ApplyResult:
     pos_stats: dict = field(default_factory=dict)
     duplicate_ids: list[str] = field(default_factory=list)
     check_items: list[CheckItem] = field(default_factory=list)
+    auto_edits: list[AutoEdit] = field(default_factory=list)
     ignored_anon_count: int = 0
     error: str | None = None
 
@@ -424,6 +442,167 @@ def _collect_check_items(
         ))
 
 
+def _collect_auto_edits(
+    *,
+    csv_p: Path,
+    tsv_p: Path,
+    old_rows: list[dict],
+    working_text: str,
+    tsv_header: list[str],
+    change_items: list[dict],
+    drop_items: list[dict],
+    add_items: list[dict],
+    pos_changes: list[tuple[str, str, str, str, str]],
+    pos_warnings: list[tuple[str, str]],
+    pos_was_refreshed: bool,
+    result: ApplyResult,
+) -> None:
+    """Populate ``result.auto_edits`` with every cleanly auto-applied edit."""
+    before_units = _index_unit_spans(old_rows)
+    tid_line, tu_line, after_units = _parse_final_rows(working_text)
+    csv_tid_line, csv_tu_line = _csv_token_lines(csv_p)
+    file_name = tsv_p.name
+    warned_cols = _warned_pos_cols(pos_warnings)
+    skip_feat_cols = {"token_id", "tu_id", "id", "span", "form", "unit"}
+
+    def unit_ctx(tu: str) -> tuple[str, str]:
+        return _format_unit(before_units.get(tu, [])), _format_unit(after_units.get(tu, []))
+
+    # 1. Added tokens without warnings/conflicts
+    for item in add_items:
+        notes = item.get("notes", [])
+        if any(n.startswith(("❌", "⚠️")) for n in notes):
+            continue
+        tu = item.get("tu_id", "?")
+        tid = item.get("token_id", "?")
+        b_u, a_u = unit_ctx(tu)
+        ok_notes = [n.removeprefix("✅ ").strip() for n in notes if n.startswith("✅")]
+        extra = f" ({'; '.join(ok_notes)})" if ok_notes else ""
+        result.auto_edits.append(AutoEdit(
+            kind="add",
+            file_name=file_name,
+            tsv_path=tsv_p,
+            csv_path=csv_p,
+            tu_id=tu,
+            token_id=tid,
+            csv_line=csv_tid_line.get(tid) or csv_tu_line.get(tu),
+            tsv_line=tid_line.get(tid) or tu_line.get(tu),
+            summary=f'add `{item.get("span", "_")}` (form `{item.get("form", "_")}`, `{item.get("type", "_")}`){extra}',
+            pattern=f'add ({item.get("type", "_")})',
+            before_unit=b_u if b_u != a_u else "",
+            after_unit=a_u,
+        ))
+
+    # 2. Deleted / merged tokens cleanly resolved
+    for item in drop_items:
+        tu = item.get("tu_id", "?")
+        tid = item.get("token_id", "?")
+        notes = item.get("notes", [])
+        if any(n.startswith("❌") for n in notes):
+            continue
+        unresolved_warn = False
+        for n in notes:
+            if not n.startswith("⚠️"):
+                continue
+            col_name = n.removeprefix("⚠️ ").strip().split("=", 1)[0].strip()
+            tu_warns = warned_cols.get(tu, set())
+            if not (pos_was_refreshed and col_name in ("overlaps", "pace", "guesses", "prolongations") and "*" not in tu_warns and col_name not in tu_warns):
+                unresolved_warn = True
+                break
+        if unresolved_warn:
+            continue
+        anchor = item.get("anchor") or ""
+        b_u, a_u = unit_ctx(tu)
+        ok_notes = [n.removeprefix("✅ ").strip() for n in notes if n.startswith("✅")]
+        extra = f" ({'; '.join(ok_notes)})" if ok_notes else ""
+        result.auto_edits.append(AutoEdit(
+            kind="drop",
+            file_name=file_name,
+            tsv_path=tsv_p,
+            csv_path=csv_p,
+            tu_id=tu,
+            token_id=tid,
+            csv_line=csv_tid_line.get(anchor) or csv_tu_line.get(tu),
+            tsv_line=tid_line.get(anchor) or tu_line.get(tu),
+            summary=f'del `{item.get("span", "_")}` (form `{item.get("form", "_")}`){extra}',
+            pattern="merge/delete token",
+            before_unit=b_u if b_u != a_u else "",
+            after_unit=a_u,
+        ))
+
+    # 3. Kept-token modifications (split into span/form edits vs feature/variation-only edits)
+    for item in change_items:
+        notes = item.get("notes", [])
+        old_r = item["old_row"]
+        new_r = item["new_row"]
+        if any("forma non derivabile" in n for n in notes) and not _is_anonymization_mapping(old_r, new_r):
+            continue
+        tu = item.get("tu_id", "?")
+        tid = item.get("token_id", "?")
+        span_changed = old_r.get("span", "_") != new_r.get("span", "_")
+        form_changed = old_r.get("form", "_") != new_r.get("form", "_")
+
+        other_diffs = [
+            f'{col}: `{old_r.get(col, "_")}` -> `{new_r.get(col, "_")}`'
+            for col in tsv_header
+            if col not in skip_feat_cols and old_r.get(col, "_") != new_r.get(col, "_")
+        ]
+
+        if span_changed or form_changed:
+            parts = []
+            if span_changed:
+                parts.append(f'span `{old_r.get("span", "_")}` -> `{new_r.get("span", "_")}`')
+            if form_changed:
+                parts.append(f'form `{old_r.get("form", "_")}` -> `{new_r.get("form", "_")}`')
+            if other_diffs:
+                parts.append("; ".join(other_diffs))
+            pat = f'`{old_r.get("span", "_")}` -> `{new_r.get("span", "_")}`' if span_changed else f'form `{old_r.get("form", "_")}` -> `{new_r.get("form", "_")}`'
+            b_u, a_u = unit_ctx(tu)
+            result.auto_edits.append(AutoEdit(
+                kind="span_form",
+                file_name=file_name,
+                tsv_path=tsv_p,
+                csv_path=csv_p,
+                tu_id=tu,
+                token_id=tid,
+                csv_line=csv_tid_line.get(tid) or csv_tu_line.get(tu),
+                tsv_line=tid_line.get(tid) or tu_line.get(tu),
+                summary=" · ".join(parts),
+                pattern=pat,
+                before_unit=b_u if b_u != a_u else "",
+                after_unit=a_u,
+            ))
+        elif other_diffs:
+            summary = " · ".join(other_diffs)
+            result.auto_edits.append(AutoEdit(
+                kind="feature",
+                file_name=file_name,
+                tsv_path=tsv_p,
+                csv_path=csv_p,
+                tu_id=tu,
+                token_id=tid,
+                csv_line=csv_tid_line.get(tid) or csv_tu_line.get(tu),
+                tsv_line=tid_line.get(tid) or tu_line.get(tu),
+                summary=f'`{new_r.get("span", "_")}`: {summary}',
+                pattern=summary,
+            ))
+
+    # 4. Positional columns recomputed by refresh_positions
+    for tu, tid, col, old_val, new_val in pos_changes:
+        result.auto_edits.append(AutoEdit(
+            kind="pos_refresh",
+            file_name=file_name,
+            tsv_path=tsv_p,
+            csv_path=csv_p,
+            tu_id=str(tu),
+            token_id=str(tid),
+            csv_line=csv_tid_line.get(str(tid)) or csv_tu_line.get(str(tu)),
+            tsv_line=tid_line.get(str(tid)) or tu_line.get(str(tu)),
+            summary=f'{col}: `{old_val}` -> `{new_val}`',
+            pattern=col,
+        ))
+
+
 def apply_csv(
     csv_path: str | Path,
     tsv_path: str | Path,
@@ -476,6 +655,7 @@ def apply_csv(
     change_items: list[dict] = []
     drop_items: list[dict] = []
     add_items: list[dict] = []
+    pos_changes: list[tuple[str, str, str, str, str]] = []
     new_rows = tsv_rows
 
     if mode in ("both", "transcription"):
@@ -574,8 +754,70 @@ def apply_csv(
         pos_was_refreshed=bool(refresh_pos and mode in ("both", "transcription")),
         result=result,
     )
+    _collect_auto_edits(
+        csv_p=csv_p,
+        tsv_p=tsv_p,
+        old_rows=tsv_rows,
+        working_text=working_text,
+        tsv_header=tsv_header,
+        change_items=change_items,
+        drop_items=drop_items,
+        add_items=add_items,
+        pos_changes=pos_changes,
+        pos_warnings=result.pos_warnings,
+        pos_was_refreshed=bool(refresh_pos and mode in ("both", "transcription")),
+        result=result,
+    )
 
     return result
+
+
+_AUTO_SECTIONS: tuple[tuple[str, str], ...] = (
+    ("add", "Added tokens"),
+    ("drop", "Deleted / merged tokens"),
+    ("span_form", "Transcription span/form edits"),
+    ("feature", "Variation / NormForm / feature edits"),
+    ("pos_refresh", "Refreshed positional columns"),
+)
+
+
+def _stratified_sample(items: list[AutoEdit], limit: int) -> list[AutoEdit]:
+    """Pick up to ``limit`` items spread evenly across distinct files."""
+    if limit <= 0 or len(items) <= limit:
+        return items[: max(0, limit)]
+    by_file: dict[str, list[AutoEdit]] = {}
+    for it in items:
+        by_file.setdefault(it.file_name, []).append(it)
+    queues = list(by_file.values())
+    picked: list[AutoEdit] = []
+    round_idx = 0
+    while len(picked) < limit:
+        added_any = False
+        for q in queues:
+            if round_idx < len(q):
+                picked.append(q[round_idx])
+                added_any = True
+                if len(picked) >= limit:
+                    break
+        if not added_any:
+            break
+        round_idx += 1
+    return picked
+
+
+def _format_auto_edit_line(item: AutoEdit) -> list[str]:
+    conv = item.tsv_path.stem.removesuffix(".vert")
+    links = []
+    if item.csv_path is not None:
+        links.append(f"WIP: {_path_link(item.csv_path, item.csv_line)}")
+    links.append(f"TSV: {_path_link(item.tsv_path, item.tsv_line)}")
+    out = [f"- **{conv}** · unit `{item.tu_id}` · `{item.token_id}` — {item.summary} · {' · '.join(links)}"]
+    if item.before_unit and item.before_unit != item.after_unit:
+        out.append(f"  - before: `{item.before_unit}`")
+    if item.after_unit:
+        label = "after" if (item.before_unit and item.before_unit != item.after_unit) else "unit"
+        out.append(f"  - {label}: `{item.after_unit}`")
+    return out
 
 
 _REPORT_SECTIONS: tuple[tuple[tuple[str, ...], str], ...] = (
@@ -600,10 +842,13 @@ def write_report_md(
     out_path: str | Path,
     *,
     title: str | None = None,
+    sample_n: int = 5,
+    applied_report_path: str | Path | None = None,
 ) -> Path:
     """Write a single action-first triage Markdown report across ``results``."""
     out_p = Path(out_path)
     all_items = [item for r in results for item in r.check_items]
+    all_auto = [item for r in results for item in r.auto_edits]
     clean = [r for r in results if not r.check_items and not r.error]
     dirty = [r for r in results if r.check_items or r.error]
     dirty.sort(key=lambda r: (-sum(1 for i in r.check_items if i.severity == "ERROR"), -len(r.check_items), r.tsv_path.name))
@@ -618,7 +863,7 @@ def write_report_md(
         (
             f"**{len(results)}** files · **{changed_n}** changed · "
             f"**{len(dirty)}** needing review · **{len(clean)}** clean · "
-            f"**{len(all_items)}** check items"
+            f"**{len(all_items)}** check items · **{len(all_auto)}** auto edits"
             + (f" · **{total_anon}** `@nome -> [...]` anonymizations ignored" if total_anon else "")
         ),
         "",
@@ -639,7 +884,7 @@ def write_report_md(
             cats: dict[str, int] = {}
             for item in r.check_items:
                 cats[item.category] = cats.get(item.category, 0) + 1
-            auto = max(0, (r.changes + r.drops + r.adds) - len(r.check_items) - r.ignored_anon_count)
+            auto = len(r.auto_edits)
             stem = r.tsv_path.stem.removesuffix(".vert")
             anon_note = f" (+{r.ignored_anon_count} anon)" if r.ignored_anon_count else ""
             form_cell = f"{cats.get('form_mismatch', 0)}{anon_note}" if (cats.get("form_mismatch", 0) or r.ignored_anon_count) else "0"
@@ -682,6 +927,94 @@ def write_report_md(
                     label = "after" if (item.before_unit and item.before_unit != item.after_unit) else "unit"
                     lines.append(f"  - {label}: `{item.after_unit}`")
             lines.append("")
+
+    if all_auto and sample_n > 0:
+        lines.extend(["## Spot-check sample of auto-applied edits", ""])
+        if applied_report_path is not None:
+            lines.extend([
+                f"Full auto-applied log: {_path_link(Path(applied_report_path), label=Path(applied_report_path).name)}",
+                "",
+            ])
+        for kind, kind_title in _AUTO_SECTIONS:
+            kind_items = [a for a in all_auto if a.kind == kind]
+            if not kind_items:
+                continue
+            top_pats = Counter(a.pattern for a in kind_items if a.pattern).most_common(4)
+            pat_summary = ", ".join(f"{cnt}× {pat}" for pat, cnt in top_pats)
+            lines.append(f"### {kind_title} ({len(kind_items)})")
+            if pat_summary:
+                lines.append(f"Top patterns: {pat_summary}")
+            lines.append("")
+            for sample_it in _stratified_sample(kind_items, sample_n):
+                lines.extend(_format_auto_edit_line(sample_it))
+            lines.append("")
+
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text("\n".join(lines), encoding="utf-8")
+    return out_p
+
+
+def write_applied_report_md(
+    results: list[ApplyResult],
+    out_path: str | Path,
+    *,
+    title: str | None = None,
+) -> Path:
+    """Write a complete per-file recap of auto-applied edits for spot-checking."""
+    out_p = Path(out_path)
+    all_auto = [item for r in results for item in r.auto_edits]
+    total_ann = sum(r.pos_stats.get("annotated", 0) for r in results)
+    total_syn = sum(r.pos_stats.get("syntactic_added", 0) for r in results)
+    heading = title or "Auto-Applied Edits Recap"
+
+    lines: list[str] = [
+        f"# {heading}",
+        "",
+        (
+            f"**{len(results)}** files · **{len(all_auto)}** transcription/positional edits · "
+            f"**{total_ann}** PoS annotations · **{total_syn}** syntactic rows"
+        ),
+        "",
+        "| File | Added | Deleted/merged | Span/form | Feature/var | PosRefresh | PoS ann | Syntactic |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for r in results:
+        counts = Counter(a.kind for a in r.auto_edits)
+        stem = r.tsv_path.stem.removesuffix(".vert")
+        ann = r.pos_stats.get("annotated", 0)
+        syn = r.pos_stats.get("syntactic_added", 0)
+        lines.append(
+            f"| `{stem}` | {counts['add']} | {counts['drop']} | {counts['span_form']} | "
+            f"{counts['feature']} | {counts['pos_refresh']} | {ann} | {syn} |"
+        )
+    lines.append("")
+
+    for r in results:
+        if not r.auto_edits:
+            continue
+        counts = Counter(a.kind for a in r.auto_edits)
+        stem = r.tsv_path.stem.removesuffix(".vert")
+        summary_bits = ", ".join(f"{k}={counts[k]}" for k, _ in _AUTO_SECTIONS if counts[k])
+        lines.extend([
+            f"<details>",
+            f"<summary><strong>{stem}</strong> — {len(r.auto_edits)} auto edits ({summary_bits})</summary>",
+            "",
+        ])
+        for kind, kind_title in _AUTO_SECTIONS:
+            kind_items = [a for a in r.auto_edits if a.kind == kind]
+            if not kind_items:
+                continue
+            lines.extend([f"#### {kind_title} ({len(kind_items)})", ""])
+            if kind == "feature" and len(kind_items) > 25:
+                for pat, cnt in Counter(a.pattern for a in kind_items).most_common():
+                    first = next(a for a in kind_items if a.pattern == pat)
+                    links = _path_link(first.csv_path, first.csv_line) if first.csv_path else _path_link(first.tsv_path, first.tsv_line)
+                    lines.append(f"- **{cnt}×** {pat} (e.g. unit `{first.tu_id}` · {links})")
+            else:
+                for it in kind_items:
+                    lines.extend(_format_auto_edit_line(it))
+            lines.append("")
+        lines.extend(["</details>", ""])
 
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text("\n".join(lines), encoding="utf-8")
@@ -732,6 +1065,8 @@ def apply_batch(
     *,
     report_path: str | Path | None = None,
     report_tsv_path: str | Path | None = None,
+    applied_report_path: str | Path | None = None,
+    sample_n: int = 5,
     **kwargs,
 ) -> tuple[list[ApplyResult], int]:
     """Run ``apply_csv`` on every ``*.csv`` in ``wip_dir``. Return ``(results, failures)``."""
@@ -787,8 +1122,17 @@ def apply_batch(
             ))
             print(f"ERROR {csv_p.name}: {exc}", file=sys.stderr)
 
+    if applied_report_path is not None:
+        write_applied_report_md(results, applied_report_path, title=f"Auto-Applied Edits Recap — {wip_p.name}")
+        print(f"Applied recap written: {applied_report_path}")
     if report_path is not None:
-        write_report_md(results, report_path, title=f"Patch Check Recap — {wip_p.name}")
+        write_report_md(
+            results,
+            report_path,
+            title=f"Patch Check Recap — {wip_p.name}",
+            sample_n=sample_n,
+            applied_report_path=applied_report_path,
+        )
         print(f"Report written: {report_path}")
     if report_tsv_path is not None:
         write_report_tsv(results, report_tsv_path)
@@ -822,6 +1166,9 @@ def main() -> int:
                     help="Pull edits from --review before applying")
     ap.add_argument("--report", help="Write consolidated triage Markdown report (works with --batch and --dry-run)")
     ap.add_argument("--report-tsv", help="Write consolidated triage TSV table (works with --batch and --dry-run)")
+    ap.add_argument("--applied-report", help="Write full per-file auto-applied edits Markdown recap for spot-checking")
+    ap.add_argument("--sample", type=int, default=5,
+                    help="Examples per auto-edit category in --report spot-check section (default: 5)")
     args = ap.parse_args()
 
     common = dict(
@@ -839,6 +1186,8 @@ def main() -> int:
             args.dst,
             report_path=args.report,
             report_tsv_path=args.report_tsv,
+            applied_report_path=args.applied_report,
+            sample_n=args.sample,
             **common,
         )
         return 1 if failures else 0
@@ -859,8 +1208,20 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
+    if args.applied_report:
+        write_applied_report_md(
+            [res], args.applied_report,
+            title=f"Auto-Applied Edits Recap — {res.tsv_path.stem.removesuffix('.vert')}",
+        )
+        print(f"Applied recap written: {args.applied_report}")
     if args.report:
-        write_report_md([res], args.report, title=f"Patch Check Recap — {res.tsv_path.stem.removesuffix('.vert')}")
+        write_report_md(
+            [res],
+            args.report,
+            title=f"Patch Check Recap — {res.tsv_path.stem.removesuffix('.vert')}",
+            sample_n=args.sample,
+            applied_report_path=args.applied_report,
+        )
         print(f"Report written: {args.report}")
     if args.report_tsv:
         write_report_tsv([res], args.report_tsv)
