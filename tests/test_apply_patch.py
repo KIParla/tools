@@ -197,3 +197,34 @@ def test_triage_report_filters_anonymizations_and_groups_warnings(tmp_path):
     tsv_lines = tsv_out.read_text(encoding="utf-8").splitlines()
     assert len(tsv_lines) == 1 + len(res.check_items)
     assert tsv_lines[0].startswith("status\tseverity\tcategory\tedit_in\tmodule\tconv\t")
+
+
+def test_cross_repo_tsv_link_uses_github_permalink(tmp_path, monkeypatch):
+    lem_root = tmp_path / "lemmatization-project"
+    mod_root = tmp_path / "moduli" / "KIP"
+    report_dir = lem_root / "patches" / "KIP"
+    report_dir.mkdir(parents=True)
+    tsv_file = mod_root / "tsv" / "BOA1001.vert.tsv"
+    tsv_file.parent.mkdir(parents=True)
+    tsv_file.write_text("token_id\n", encoding="utf-8")
+    csv_file = lem_root / "wip" / "KIP" / "BOA1001.csv"
+    csv_file.parent.mkdir(parents=True)
+    csv_file.write_text("token_id\n", encoding="utf-8")
+
+    apply_patch._git_repo_info.cache_clear()
+
+    def fake_git_info(dir_path):
+        p = dir_path.resolve()
+        if str(p).startswith(str(mod_root.resolve())):
+            return mod_root.resolve(), "https://github.com/KIParla/KIP", "abc1234"
+        if str(p).startswith(str(lem_root.resolve())):
+            return lem_root.resolve(), "https://github.com/KIParla/lemmatization-project", "def5678"
+        return None
+
+    monkeypatch.setattr(apply_patch, "_git_repo_info", fake_git_info)
+    assert apply_patch._github_base_from_remote("git@github.com:KIParla/KIP.git") == "https://github.com/KIParla/KIP"
+    assert apply_patch._target_href(csv_file, report_dir, prefer_github=True) == "../../wip/KIP/BOA1001.csv"
+    assert (
+        apply_patch._target_href(tsv_file, report_dir, prefer_github=True)
+        == "https://github.com/KIParla/KIP/blob/abc1234/tsv/BOA1001.vert.tsv"
+    )

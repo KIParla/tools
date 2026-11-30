@@ -22,10 +22,12 @@ import argparse
 import csv
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -219,6 +221,7 @@ def _collect_check_items(
     csv_p: Path,
     tsv_p: Path,
     module_name: str,
+    old_text: str,
     old_rows: list[dict],
     working_text: str,
     change_items: list[dict],
@@ -231,7 +234,8 @@ def _collect_check_items(
 ) -> None:
     """Populate ``result.check_items`` and ``result.ignored_anon_count``."""
     before_units = _index_unit_spans(old_rows)
-    tid_line, tu_line, after_units = _parse_final_rows(working_text)
+    tid_line, tu_line, _ = _parse_final_rows(old_text)
+    _, _, after_units = _parse_final_rows(working_text)
     csv_tid_line, csv_tu_line = _csv_token_lines(csv_p)
     file_name = tsv_p.name
     warned_cols = _warned_pos_cols(pos_warnings)
@@ -448,6 +452,7 @@ def _collect_auto_edits(
     *,
     csv_p: Path,
     tsv_p: Path,
+    old_text: str,
     old_rows: list[dict],
     working_text: str,
     tsv_header: list[str],
@@ -461,7 +466,8 @@ def _collect_auto_edits(
 ) -> None:
     """Populate ``result.auto_edits`` with every cleanly auto-applied edit."""
     before_units = _index_unit_spans(old_rows)
-    tid_line, tu_line, after_units = _parse_final_rows(working_text)
+    tid_line, tu_line, _ = _parse_final_rows(old_text)
+    _, _, after_units = _parse_final_rows(working_text)
     csv_tid_line, csv_tu_line = _csv_token_lines(csv_p)
     file_name = tsv_p.name
     warned_cols = _warned_pos_cols(pos_warnings)
@@ -746,6 +752,7 @@ def apply_csv(
         csv_p=csv_p,
         tsv_p=tsv_p,
         module_name=mod_name,
+        old_text=old_text,
         old_rows=tsv_rows,
         working_text=working_text,
         change_items=change_items,
@@ -759,6 +766,7 @@ def apply_csv(
     _collect_auto_edits(
         csv_p=csv_p,
         tsv_p=tsv_p,
+        old_text=old_text,
         old_rows=tsv_rows,
         working_text=working_text,
         tsv_header=tsv_header,
@@ -812,7 +820,7 @@ def _format_auto_edit_line(item: AutoEdit, base_dir: Path) -> list[str]:
     links = []
     if item.csv_path is not None:
         links.append(f"WIP: {_path_link(item.csv_path, item.csv_line, base_dir=base_dir)}")
-    links.append(f"TSV: {_path_link(item.tsv_path, item.tsv_line, base_dir=base_dir)}")
+    links.append(f"TSV: {_path_link(item.tsv_path, item.tsv_line, base_dir=base_dir, prefer_github=True)}")
     out = [f"- **{conv}** · unit `{item.tu_id}` · `{item.token_id}` — {item.summary} · {' · '.join(links)}"]
     if item.before_unit and item.before_unit != item.after_unit:
         out.append(f"  - before: `{item.before_unit}`")
@@ -832,11 +840,65 @@ _REPORT_SECTIONS: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
+def _github_base_from_remote(url: str) -> str | None:
+    url = url.strip()
+    m = re.match(r"^git@github\.com:([^/]+/[^/]+?)(?:\.git)?$", url)
+    if m:
+        return f"https://github.com/{m.group(1)}"
+    m = re.match(r"^https?://github\.com/([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    if m:
+        return f"https://github.com/{m.group(1)}"
+    return None
+
+
+@lru_cache(maxsize=64)
+def _git_repo_info(dir_path: Path) -> tuple[Path, str | None, str] | None:
+    """Return ``(repo_root, github_https_base, head_sha)`` for ``dir_path``, or None."""
+    try:
+        top = subprocess.check_output(
+            ["git", "-C", str(dir_path), "rev-parse", "--show-toplevel", "HEAD"],
+            text=True, stderr=subprocess.DEVNULL,
+        ).splitlines()
+        if len(top) < 2:
+            return None
+        repo_root = Path(top[0]).resolve()
+        head_sha = top[1].strip()
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    try:
+        remote = subprocess.check_output(
+            ["git", "-C", str(repo_root), "config", "--get", "remote.origin.url"],
+            text=True, stderr=subprocess.DEVNULL,
+        )
+        gh_base = _github_base_from_remote(remote)
+    except (subprocess.CalledProcessError, OSError):
+        gh_base = None
+    return repo_root, gh_base, head_sha
+
+
 def _rel_href(path: Path, base_dir: Path) -> str:
     try:
         return os.path.relpath(path.resolve(), start=base_dir.resolve()).replace("\\", "/")
     except ValueError:
         return path.resolve().as_posix()
+
+
+def _target_href(
+    path: Path,
+    base_dir: Path | None,
+    *,
+    prefer_github: bool = False,
+) -> str:
+    if prefer_github:
+        resolved = path.resolve()
+        repo_info = _git_repo_info(resolved.parent)
+        base_info = _git_repo_info(base_dir.resolve()) if base_dir is not None and base_dir.exists() else None
+        if repo_info is not None:
+            repo_root, gh_base, head_sha = repo_info
+            if gh_base and (base_info is None or base_info[0] != repo_root):
+                rel = resolved.relative_to(repo_root).as_posix()
+                return f"{gh_base}/blob/{head_sha}/{rel}"
+    return _rel_href(path, base_dir) if base_dir is not None else f"file://{path.resolve()}"
 
 
 def _path_link(
@@ -845,9 +907,10 @@ def _path_link(
     label: str | None = None,
     *,
     base_dir: Path | None = None,
+    prefer_github: bool = False,
 ) -> str:
     text = label or (f"{path.name}#L{line_no}" if line_no else path.name)
-    target = _rel_href(path, base_dir) if base_dir is not None else f"file://{path.resolve()}"
+    target = _target_href(path, base_dir, prefer_github=prefer_github)
     suffix = f"#L{line_no}" if line_no else ""
     return f"[{text}]({target}{suffix})"
 
@@ -879,7 +942,7 @@ def _append_check_sections(
             if item.csv_path is not None:
                 wip_lbl = _rel_href(item.csv_path, base_dir) + (f"#L{item.csv_line}" if item.csv_line else "")
                 links.append(f"WIP: {_path_link(item.csv_path, item.csv_line, label=wip_lbl, base_dir=base_dir)}")
-            links.append(f"TSV: {_path_link(item.tsv_path, item.tsv_line, base_dir=base_dir)}")
+            links.append(f"TSV: {_path_link(item.tsv_path, item.tsv_line, base_dir=base_dir, prefer_github=True)}")
             where = f"[{item.edit_in}]"
             lines.append(f"- [ ] **{conv}**{loc_str} {where} — {item.summary} · {' · '.join(links)}")
             if item.before_unit and item.before_unit != item.after_unit:
@@ -909,7 +972,7 @@ def _append_auto_sections(
                 links = (
                     _path_link(first.csv_path, first.csv_line, base_dir=base_dir)
                     if first.csv_path
-                    else _path_link(first.tsv_path, first.tsv_line, base_dir=base_dir)
+                    else _path_link(first.tsv_path, first.tsv_line, base_dir=base_dir, prefer_github=True)
                 )
                 lines.append(f"- **{cnt}×** {pat} (e.g. unit `{first.tu_id}` · {links})")
         else:
@@ -929,6 +992,7 @@ def write_report_md(
 ) -> Path:
     """Write a single action-first triage Markdown report across ``results``."""
     out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
     base_dir = out_p.parent
     all_items = [item for r in results for item in r.check_items]
     all_auto = [item for r in results for item in r.auto_edits]
@@ -1044,7 +1108,7 @@ def write_per_file_reports(results: list[ApplyResult], out_dir: str | Path) -> d
             if r.csv_path is not None
             else "-"
         )
-        tsv_link = _path_link(r.tsv_path, label=_rel_href(r.tsv_path, dir_p), base_dir=dir_p)
+        tsv_link = _path_link(r.tsv_path, label=r.tsv_path.name, base_dir=dir_p, prefer_github=True)
         lines: list[str] = [
             f"# Patch Recap — {stem}",
             "",
@@ -1080,6 +1144,7 @@ def write_applied_report_md(
 ) -> Path:
     """Write a complete per-file recap of auto-applied edits for spot-checking."""
     out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
     base_dir = out_p.parent
     all_auto = [item for r in results for item in r.auto_edits]
     total_ann = sum(r.pos_stats.get("annotated", 0) for r in results)
@@ -1135,6 +1200,7 @@ def write_applied_report_md(
 def write_report_tsv(results: list[ApplyResult], out_path: str | Path) -> Path:
     """Write a tabular TSV checklist of every ``CheckItem`` across ``results``."""
     out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
     base_dir = out_p.parent
     out_p.parent.mkdir(parents=True, exist_ok=True)
     cols = [
@@ -1166,7 +1232,7 @@ def write_report_tsv(results: list[ApplyResult], out_path: str | Path) -> Path:
                     clean_cell(item.before_unit),
                     clean_cell(item.after_unit),
                     _rel_href(item.csv_path, base_dir) if item.csv_path else "",
-                    _rel_href(item.tsv_path, base_dir),
+                    _target_href(item.tsv_path, base_dir, prefer_github=True),
                 ])
     return out_p
 
