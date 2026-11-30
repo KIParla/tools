@@ -137,3 +137,48 @@ def test_added_elision_does_not_get_truncated_and_is_idempotent(tmp_path):
 
     res2 = apply_patch.apply_csv(csv_path, tsv_path, module="KIP", dry_run=True)
     assert not res2.changed
+
+
+def test_triage_report_filters_anonymizations_and_groups_warnings(tmp_path):
+    tsv_path = tmp_path / "CONV002.vert.tsv"
+    csv_path = tmp_path / "CONV002.csv"
+    _write_tsv(tsv_path, V2_HEADER, [
+        "0-0\tSPK1\t0\t_\t_\t0\t@nomepaese\t@nomepaese\t_\t_\t_\t_\t_\tlinguistic\t_\t_\t_\tBegin=1.0\t_\t_\t_\t_",
+        "0-1\tSPK1\t0\t_\t_\t1\tdalle\tdalle\t_\t_\t_\t_\t_\tlinguistic\t_\t_\t_\tEnd=2.0\t_\t_\t_\t_",
+        "1-0\tSPK1\t1\t_\t_\t0\t>veloce\tveloce\t_\t_\t_\t_\t_\tlinguistic\t_\t_\t_\tBegin=2.5\t_\t_\t_\t_",
+        "1-1\tSPK1\t1\t_\t_\t1\tuno\tuno\t_\t_\t_\t_\t_\tlinguistic\t_\t_\t_\t_\t_\t_\t_\t0-3(1)",
+        "1-2\tSPK1\t1\t_\t_\t2\tdue\tdue\t_\t_\t_\t_\t_\tlinguistic\t_\t_\t_\tEnd=3.5\t_\t_\t_\t0-3(1)",
+    ])
+    _write_csv(csv_path, CSV_HEADER, [
+        "0-0,SPK1,0,@nomepaese,[TOWN_NAME],TOWN_NAME,PROPN,_,_,_,_",
+        "0-1,SPK1,0,dalle,delle,di+il,ADP+DET,_,_,_,_",
+        "1-0,SPK1,1,>veloce,veloce,veloce,ADJ,_,_,_,_",
+    ])
+
+    res = apply_patch.apply_csv(csv_path, tsv_path, module="KIP", dry_run=True)
+    assert res.ignored_anon_count == 1
+    cats = [c.category for c in res.check_items]
+    assert "pos_warning" in cats  # unbalanced <> on unit 1
+    assert cats.count("form_mismatch") == 1  # dalle -> delle only, @nomepaese suppressed
+    # contiguous deleted tokens 1-1 & 1-2 had overlaps on a unit without overlap warning -> auto-recomputed (or grouped if no refresh)
+
+    # With refresh_pos=False, contiguous deleted tokens collapse into 1 grouped check item
+    res_no_rp = apply_patch.apply_csv(csv_path, tsv_path, module="KIP", refresh_pos=False, dry_run=True)
+    del_items = [c for c in res_no_rp.check_items if c.category == "del_feature"]
+    assert len(del_items) == 1
+    assert "1-1..1-2 (2 tok)" in del_items[0].token_id
+
+    md_out = tmp_path / "check-recap.md"
+    tsv_out = tmp_path / "check-items.tsv"
+    apply_patch.write_report_md([res], md_out, title="Test Report")
+    apply_patch.write_report_tsv([res], tsv_out)
+
+    md_text = md_out.read_text(encoding="utf-8")
+    assert "(+1 anon)" in md_text
+    assert "`dalle`" in md_text and "`delle`" in md_text
+    assert "[TOWN_NAME]" not in md_text
+    assert "unbalanced <>" in md_text
+
+    tsv_lines = tsv_out.read_text(encoding="utf-8").splitlines()
+    assert len(tsv_lines) == 1 + len(res.check_items)
+    assert tsv_lines[0].startswith("status\tseverity\tcategory\tmodule\tconv\t")

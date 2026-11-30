@@ -19,6 +19,8 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import csv
+import re
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -34,10 +36,28 @@ import refresh_positions as rp
 import unit_check
 import wip2tsv
 
+_ANON_FORM_RE = re.compile(r"^\[[A-Z][A-Z0-9_]*\]$")
+
+
+@dataclass
+class CheckItem:
+    severity: str       # "ERROR" | "WARN" | "CHECK"
+    category: str       # "error" | "pos_warning" | "time_conflict" | "del_feature" | "form_mismatch" | "add_note" | "pos_problem"
+    file_name: str
+    tsv_path: Path
+    module: str
+    tu_id: str
+    token_id: str
+    tsv_line: int | None
+    summary: str
+    before_unit: str = ""
+    after_unit: str = ""
+
 
 @dataclass
 class ApplyResult:
     tsv_path: Path
+    module_name: str = ""
     changed: bool = False
     wrote: bool = False
     mode: str = "both"
@@ -48,13 +68,25 @@ class ApplyResult:
     pos_warnings: list[tuple[str, str]] = field(default_factory=list)
     pos_stats: dict = field(default_factory=dict)
     duplicate_ids: list[str] = field(default_factory=list)
+    check_items: list[CheckItem] = field(default_factory=list)
+    ignored_anon_count: int = 0
+    error: str | None = None
+
+
+def _infer_module_name(tsv_path: Path, explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    resolved = tsv_path.resolve()
+    if len(resolved.parts) >= 3:
+        return resolved.parent.parent.name.replace("-", "")
+    return ""
 
 
 def _infer_module(tsv_path: Path, explicit: str | None) -> dict:
     candidates = [explicit] if explicit else []
-    resolved = tsv_path.resolve()
-    if len(resolved.parts) >= 3:
-        candidates.append(resolved.parent.parent.name.replace("-", ""))
+    inferred = _infer_module_name(tsv_path, None)
+    if inferred:
+        candidates.append(inferred)
     for name in candidates:
         if not name:
             continue
@@ -63,6 +95,287 @@ def _infer_module(tsv_path: Path, explicit: str | None) -> dict:
         except FileNotFoundError:
             pass
     return config_mod.load_config(None)
+
+
+def _is_anonymization_mapping(old_row: dict, new_row: dict) -> bool:
+    span = new_row.get("span", "")
+    old_form = old_row.get("form", "")
+    new_form = new_row.get("form", "")
+    return bool(
+        _ANON_FORM_RE.match(new_form)
+        and ("@nome" in span or old_form.startswith("@nome"))
+    )
+
+
+def _parse_final_rows(working_text: str) -> tuple[dict[str, int], dict[str, int], dict[str, list[str]]]:
+    """Return ``(tid_to_line, tu_to_first_line, tu_to_spans)`` from TSV text."""
+    lines = working_text.splitlines()
+    if not lines:
+        return {}, {}, {}
+    header = lines[0].split("\t")
+    col_idx = {name: i for i, name in enumerate(header)}
+    ti = col_idx.get("token_id")
+    ui = col_idx.get("tu_id")
+    si = col_idx.get("span")
+    tyi = col_idx.get("type")
+
+    tid_to_line: dict[str, int] = {}
+    tu_to_line: dict[str, int] = {}
+    tu_to_spans: dict[str, list[str]] = {}
+    for line_no, raw in enumerate(lines[1:], start=2):
+        if not raw:
+            continue
+        cols = raw.split("\t")
+        tid = cols[ti] if ti is not None and ti < len(cols) else ""
+        tu = cols[ui] if ui is not None and ui < len(cols) else ""
+        span = cols[si] if si is not None and si < len(cols) else ""
+        rtype = cols[tyi] if tyi is not None and tyi < len(cols) else ""
+        if tid:
+            tid_to_line.setdefault(tid, line_no)
+        if tu and tu != "_":
+            tu_to_line.setdefault(tu, line_no)
+            if rtype != "syntactic":
+                tu_to_spans.setdefault(tu, []).append(span)
+    return tid_to_line, tu_to_line, tu_to_spans
+
+
+def _index_unit_spans(rows: list[dict]) -> dict[str, list[str]]:
+    units: dict[str, list[str]] = {}
+    for r in rows:
+        if r.get("type") == "syntactic":
+            continue
+        tu = r.get("tu_id", "")
+        if tu and tu != "_":
+            units.setdefault(tu, []).append(r.get("span", "_"))
+    return units
+
+
+def _format_unit(spans: list[str], max_tokens: int = 16) -> str:
+    if not spans:
+        return ""
+    if len(spans) <= max_tokens:
+        return " ".join(spans)
+    head = " ".join(spans[: max_tokens - 4])
+    tail = " ".join(spans[-3:])
+    return f"{head} … ({len(spans)} tok) … {tail}"
+
+
+def _warned_pos_cols(pos_warnings: list[tuple[str, str]]) -> dict[str, set[str]]:
+    """Map ``tu_id`` -> positional columns that failed/warned during ``refresh_positions``."""
+    out: dict[str, set[str]] = {}
+    for tu, msg in pos_warnings:
+        cols = out.setdefault(tu, set())
+        low = msg.lower()
+        for col in ("overlaps", "pace", "guesses", "prolongations"):
+            if col in low or (col == "overlaps" and "overlap" in low):
+                cols.add(col)
+        if not cols:
+            cols.add("*")
+    return out
+
+
+def _collect_check_items(
+    *,
+    tsv_p: Path,
+    module_name: str,
+    old_rows: list[dict],
+    working_text: str,
+    change_items: list[dict],
+    drop_items: list[dict],
+    add_items: list[dict],
+    pos_warnings: list[tuple[str, str]],
+    pos_problems: list[str],
+    pos_was_refreshed: bool,
+    result: ApplyResult,
+) -> None:
+    """Populate ``result.check_items`` and ``result.ignored_anon_count``."""
+    before_units = _index_unit_spans(old_rows)
+    tid_line, tu_line, after_units = _parse_final_rows(working_text)
+    file_name = tsv_p.name
+    warned_cols = _warned_pos_cols(pos_warnings)
+
+    def unit_ctx(tu: str) -> tuple[str, str]:
+        return _format_unit(before_units.get(tu, [])), _format_unit(after_units.get(tu, []))
+
+    # 1. Positional / Jefferson warnings from refresh_positions
+    for tu, msg in pos_warnings:
+        b_u, a_u = unit_ctx(tu)
+        result.check_items.append(CheckItem(
+            severity="WARN",
+            category="pos_warning",
+            file_name=file_name,
+            tsv_path=tsv_p,
+            module=module_name,
+            tu_id=tu,
+            token_id="-",
+            tsv_line=tu_line.get(tu),
+            summary=msg,
+            before_unit=b_u if b_u != a_u else "",
+            after_unit=a_u,
+        ))
+
+    # 2. Dropped token notes: group contiguous feature warnings (same unit & warning) + timestamp conflicts
+    pending_feat: dict | None = None
+
+    def flush_feat() -> None:
+        nonlocal pending_feat
+        if pending_feat is None:
+            return
+        tu = pending_feat["tu_id"]
+        tids = pending_feat["tids"]
+        spans = pending_feat["spans"]
+        feats = pending_feat["feats"]
+        anchor = pending_feat["anchor"]
+        tid_label = tids[0] if len(tids) == 1 else f"{tids[0]}..{tids[-1]} ({len(tids)} tok)"
+        span_preview = " ".join(spans[:6]) + (" …" if len(spans) > 6 else "")
+        line_no = tid_line.get(anchor) if anchor else tu_line.get(tu)
+        b_u, a_u = unit_ctx(tu)
+        result.check_items.append(CheckItem(
+            severity="CHECK",
+            category="del_feature",
+            file_name=file_name,
+            tsv_path=tsv_p,
+            module=module_name,
+            tu_id=tu,
+            token_id=tid_label,
+            tsv_line=line_no,
+            summary=f"deleted `{span_preview}` lost {feats}",
+            before_unit=b_u,
+            after_unit=a_u,
+        ))
+        pending_feat = None
+
+    for item in drop_items:
+        tu = item.get("tu_id", "?")
+        tid = item.get("token_id", "?")
+        notes = item.get("notes", [])
+        feat_parts = []
+        for n in notes:
+            if not n.startswith("⚠️"):
+                continue
+            body = n.removeprefix("⚠️ ").strip()
+            col_name = body.split("=", 1)[0].strip()
+            tu_warns = warned_cols.get(tu, set())
+            # Skip feature-loss warning when refresh_positions cleanly recomputed that column on this unit.
+            if pos_was_refreshed and col_name in ("overlaps", "pace", "guesses", "prolongations"):
+                if "*" not in tu_warns and col_name not in tu_warns:
+                    continue
+            feat_parts.append(body)
+        conflicts = [n.removeprefix("❌ ").strip() for n in notes if n.startswith("❌")]
+
+        if feat_parts:
+            feat_str = ", ".join(feat_parts)
+            if (
+                pending_feat is not None
+                and pending_feat["tu_id"] == tu
+                and pending_feat["feats"] == feat_str
+                and pending_feat["anchor"] == item.get("anchor")
+            ):
+                pending_feat["tids"].append(tid)
+                pending_feat["spans"].append(item.get("span", "_"))
+            else:
+                flush_feat()
+                pending_feat = {
+                    "tu_id": tu,
+                    "tids": [tid],
+                    "spans": [item.get("span", "_")],
+                    "feats": feat_str,
+                    "anchor": item.get("anchor"),
+                }
+        else:
+            flush_feat()
+
+        for msg in conflicts:
+            b_u, a_u = unit_ctx(tu)
+            result.check_items.append(CheckItem(
+                severity="WARN",
+                category="time_conflict",
+                file_name=file_name,
+                tsv_path=tsv_p,
+                module=module_name,
+                tu_id=tu,
+                token_id=tid,
+                tsv_line=tid_line.get(item.get("anchor") or "") or tu_line.get(tu),
+                summary=msg,
+                before_unit=b_u,
+                after_unit=a_u,
+            ))
+    flush_feat()
+
+    # 3. Changed tokens: non-derivable form checks (suppress known @nome -> [...] anonymizations)
+    for item in change_items:
+        notes = item.get("notes", [])
+        if not any("forma non derivabile" in n for n in notes):
+            continue
+        old_r = item["old_row"]
+        new_r = item["new_row"]
+        if _is_anonymization_mapping(old_r, new_r):
+            result.ignored_anon_count += 1
+            continue
+        tu = item.get("tu_id", "?")
+        tid = item.get("token_id", "?")
+        _, a_u = unit_ctx(tu)
+        result.check_items.append(CheckItem(
+            severity="CHECK",
+            category="form_mismatch",
+            file_name=file_name,
+            tsv_path=tsv_p,
+            module=module_name,
+            tu_id=tu,
+            token_id=tid,
+            tsv_line=tid_line.get(tid) or tu_line.get(tu),
+            summary=f'span `{new_r.get("span", "_")}` -> form `{old_r.get("form", "_")}` -> `{new_r.get("form", "_")}`',
+            after_unit=a_u,
+        ))
+
+    # 4. Added token warnings / conflicts
+    for item in add_items:
+        tu = item.get("tu_id", "?")
+        tid = item.get("token_id", "?")
+        for note in item.get("notes", []):
+            if note.startswith("❌"):
+                b_u, a_u = unit_ctx(tu)
+                result.check_items.append(CheckItem(
+                    severity="WARN",
+                    category="time_conflict",
+                    file_name=file_name,
+                    tsv_path=tsv_p,
+                    module=module_name,
+                    tu_id=tu,
+                    token_id=tid,
+                    tsv_line=tid_line.get(tid) or tu_line.get(tu),
+                    summary=note.removeprefix("❌ ").strip(),
+                    before_unit=b_u,
+                    after_unit=a_u,
+                ))
+            elif note.startswith("⚠️"):
+                _, a_u = unit_ctx(tu)
+                result.check_items.append(CheckItem(
+                    severity="CHECK",
+                    category="add_note",
+                    file_name=file_name,
+                    tsv_path=tsv_p,
+                    module=module_name,
+                    tu_id=tu,
+                    token_id=tid,
+                    tsv_line=tid_line.get(tid) or tu_line.get(tu),
+                    summary=note.removeprefix("⚠️ ").strip(),
+                    after_unit=a_u,
+                ))
+
+    # 5. Force-PoS mismatches (when --force-pos allowed continuing)
+    for msg in pos_problems:
+        result.check_items.append(CheckItem(
+            severity="WARN",
+            category="pos_problem",
+            file_name=file_name,
+            tsv_path=tsv_p,
+            module=module_name,
+            tu_id="-",
+            token_id="-",
+            tsv_line=None,
+            summary=str(msg),
+        ))
 
 
 def apply_csv(
@@ -85,7 +398,8 @@ def apply_csv(
 
     csv_p = Path(csv_path)
     tsv_p = Path(tsv_path)
-    result = ApplyResult(tsv_path=tsv_p, mode=mode)
+    mod_name = _infer_module_name(tsv_p, module)
+    result = ApplyResult(tsv_path=tsv_p, module_name=mod_name, mode=mode)
 
     if pull_review and review_path is not None:
         if not mp.pull_review_edits(csv_p, Path(review_path)):
@@ -200,12 +514,169 @@ def apply_csv(
                 recap_p.parent.mkdir(parents=True, exist_ok=True)
                 recap_p.write_text(prefix + "\n".join(pos_section), encoding="utf-8")
 
+    _collect_check_items(
+        tsv_p=tsv_p,
+        module_name=mod_name,
+        old_rows=tsv_rows,
+        working_text=working_text,
+        change_items=change_items,
+        drop_items=drop_items,
+        add_items=add_items,
+        pos_warnings=result.pos_warnings,
+        pos_problems=pos_problems,
+        pos_was_refreshed=bool(refresh_pos and mode in ("both", "transcription")),
+        result=result,
+    )
+
     return result
+
+
+_REPORT_SECTIONS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("error", "pos_problem"), "Errors / blocking checks"),
+    (("pos_warning",), "Positional & Jefferson syntax warnings"),
+    (("time_conflict",), "Timestamp conflicts"),
+    (("del_feature",), "Deleted token features to review"),
+    (("form_mismatch",), "Form not derivable from span (excluding anonymizations)"),
+    (("add_note",), "Added token notes"),
+)
+
+
+def _tsv_link(tsv_path: Path, line_no: int | None = None, label: str | None = None) -> str:
+    abs_p = tsv_path.resolve()
+    text = label or (f"{tsv_path.name}#L{line_no}" if line_no else tsv_path.name)
+    suffix = f"#L{line_no}" if line_no else ""
+    return f"[{text}](file://{abs_p}{suffix})"
+
+
+def write_report_md(
+    results: list[ApplyResult],
+    out_path: str | Path,
+    *,
+    title: str | None = None,
+) -> Path:
+    """Write a single action-first triage Markdown report across ``results``."""
+    out_p = Path(out_path)
+    all_items = [item for r in results for item in r.check_items]
+    clean = [r for r in results if not r.check_items and not r.error]
+    dirty = [r for r in results if r.check_items or r.error]
+    dirty.sort(key=lambda r: (-sum(1 for i in r.check_items if i.severity == "ERROR"), -len(r.check_items), r.tsv_path.name))
+
+    total_anon = sum(r.ignored_anon_count for r in results)
+    changed_n = sum(1 for r in results if r.changed)
+    heading = title or "Patch Check Recap"
+
+    lines: list[str] = [
+        f"# {heading}",
+        "",
+        (
+            f"**{len(results)}** files · **{changed_n}** changed · "
+            f"**{len(dirty)}** needing review · **{len(clean)}** clean · "
+            f"**{len(all_items)}** check items"
+            + (f" · **{total_anon}** `@nome -> [...]` anonymizations ignored" if total_anon else "")
+        ),
+        "",
+    ]
+
+    if clean:
+        clean_names = ", ".join(f"`{r.tsv_path.stem.removesuffix('.vert')}`" for r in clean)
+        lines.extend([f"**Clean ({len(clean)}):** {clean_names}", ""])
+
+    if dirty:
+        lines.extend([
+            f"## Summary — files needing review ({len(dirty)})",
+            "",
+            "| File | Pos WARN | Deleted feat | Time conflict | Form != span | Errors | Auto-applied | Link |",
+            "|---|---:|---:|---:|---:|---:|---:|---|",
+        ])
+        for r in dirty:
+            cats: dict[str, int] = {}
+            for item in r.check_items:
+                cats[item.category] = cats.get(item.category, 0) + 1
+            auto = max(0, (r.changes + r.drops + r.adds) - len(r.check_items) - r.ignored_anon_count)
+            stem = r.tsv_path.stem.removesuffix(".vert")
+            anon_note = f" (+{r.ignored_anon_count} anon)" if r.ignored_anon_count else ""
+            form_cell = f"{cats.get('form_mismatch', 0)}{anon_note}" if (cats.get("form_mismatch", 0) or r.ignored_anon_count) else "0"
+            errs = cats.get("error", 0) + cats.get("pos_problem", 0)
+            lines.append(
+                f"| `{stem}` | {cats.get('pos_warning', 0)} | {cats.get('del_feature', 0)} | "
+                f"{cats.get('time_conflict', 0)} | {form_cell} | {errs} | {auto} | "
+                f"{_tsv_link(r.tsv_path, label=r.tsv_path.name)} |"
+            )
+        lines.append("")
+
+    if not all_items:
+        lines.extend(["No manual checks needed.", ""])
+    else:
+        sec_num = 1
+        for categories, sec_title in _REPORT_SECTIONS:
+            sec_items = [i for i in all_items if i.category in categories]
+            if not sec_items:
+                continue
+            lines.extend([f"## {sec_num}. {sec_title} ({len(sec_items)})", ""])
+            sec_num += 1
+            for item in sec_items:
+                conv = item.tsv_path.stem.removesuffix(".vert")
+                loc_parts = []
+                if item.tu_id != "-":
+                    loc_parts.append(f"unit `{item.tu_id}`")
+                if item.token_id != "-":
+                    loc_parts.append(f"`{item.token_id}`")
+                loc = " · ".join(loc_parts)
+                loc_str = f" · {loc}" if loc else ""
+                link = _tsv_link(item.tsv_path, item.tsv_line)
+                lines.append(f"- [ ] **{conv}**{loc_str} — {item.summary} · {link}")
+                if item.before_unit and item.before_unit != item.after_unit:
+                    lines.append(f"  - before: `{item.before_unit}`")
+                if item.after_unit:
+                    label = "after" if (item.before_unit and item.before_unit != item.after_unit) else "unit"
+                    lines.append(f"  - {label}: `{item.after_unit}`")
+            lines.append("")
+
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text("\n".join(lines), encoding="utf-8")
+    return out_p
+
+
+def write_report_tsv(results: list[ApplyResult], out_path: str | Path) -> Path:
+    """Write a tabular TSV checklist of every ``CheckItem`` across ``results``."""
+    out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    cols = [
+        "status", "severity", "category", "module", "conv",
+        "tu_id", "token_id", "tsv_line", "summary", "before_unit", "after_unit", "tsv_path",
+    ]
+
+    def clean_cell(val: object) -> str:
+        return str(val or "").replace("\t", " ").replace("\n", " ").replace("\r", " ")
+
+    with out_p.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f, delimiter="\t", lineterminator="\n")
+        writer.writerow(cols)
+        for r in results:
+            for item in r.check_items:
+                writer.writerow([
+                    "TODO",
+                    item.severity,
+                    item.category,
+                    item.module,
+                    item.tsv_path.stem.removesuffix(".vert"),
+                    item.tu_id,
+                    item.token_id,
+                    item.tsv_line or "",
+                    clean_cell(item.summary),
+                    clean_cell(item.before_unit),
+                    clean_cell(item.after_unit),
+                    str(item.tsv_path.resolve()),
+                ])
+    return out_p
 
 
 def apply_batch(
     wip_dir: str | Path,
     target_root: str | Path | None = None,
+    *,
+    report_path: str | Path | None = None,
+    report_tsv_path: str | Path | None = None,
     **kwargs,
 ) -> tuple[list[ApplyResult], int]:
     """Run ``apply_csv`` on every ``*.csv`` in ``wip_dir``. Return ``(results, failures)``."""
@@ -217,6 +688,7 @@ def apply_batch(
     results: list[ApplyResult] = []
     failures = 0
     for csv_p in csv_paths:
+        tsv_p: Path | None = None
         try:
             tsv_p = mp.infer_tsv_path(csv_p, source_root=target_root)
             if not tsv_p.exists():
@@ -236,7 +708,33 @@ def apply_batch(
                 print(f"  WARN {tsv_p.name} unit {tu}: {msg}", file=sys.stderr)
         except Exception as exc:
             failures += 1
+            err_tsv = tsv_p or Path(f"{csv_p.stem}.vert.tsv")
+            mod_name = _infer_module_name(err_tsv, kwargs.get("module")) or wip_p.name
+            results.append(ApplyResult(
+                tsv_path=err_tsv,
+                module_name=mod_name,
+                mode=kwargs.get("mode", "both"),
+                error=str(exc),
+                check_items=[CheckItem(
+                    severity="ERROR",
+                    category="error",
+                    file_name=err_tsv.name,
+                    tsv_path=err_tsv,
+                    module=mod_name,
+                    tu_id="-",
+                    token_id="-",
+                    tsv_line=None,
+                    summary=str(exc),
+                )],
+            ))
             print(f"ERROR {csv_p.name}: {exc}", file=sys.stderr)
+
+    if report_path is not None:
+        write_report_md(results, report_path, title=f"Patch Check Recap — {wip_p.name}")
+        print(f"Report written: {report_path}")
+    if report_tsv_path is not None:
+        write_report_tsv(results, report_tsv_path)
+        print(f"TSV report written: {report_tsv_path}")
 
     print(
         f"Batch completed: {len(csv_paths) - failures}/{len(csv_paths)} succeeded, "
@@ -260,10 +758,12 @@ def main() -> int:
     ap.add_argument("--allow-unit-mismatch", action="store_true")
     ap.add_argument("--force-pos", action="store_true")
     ap.add_argument("--dry-run", action="store_true", help="Compute without writing target TSV")
-    ap.add_argument("--recap", help="Optional recap Markdown output path (single-file mode)")
+    ap.add_argument("--recap", help="Optional per-file recap Markdown path (single-file mode)")
     ap.add_argument("--review", help="Optional review CSV path (single-file mode)")
     ap.add_argument("--pull-review", action="store_true",
                     help="Pull edits from --review before applying")
+    ap.add_argument("--report", help="Write consolidated triage Markdown report (works with --batch and --dry-run)")
+    ap.add_argument("--report-tsv", help="Write consolidated triage TSV table (works with --batch and --dry-run)")
     args = ap.parse_args()
 
     common = dict(
@@ -276,7 +776,13 @@ def main() -> int:
     )
 
     if args.batch:
-        _, failures = apply_batch(args.src, args.dst, **common)
+        _, failures = apply_batch(
+            args.src,
+            args.dst,
+            report_path=args.report,
+            report_tsv_path=args.report_tsv,
+            **common,
+        )
         return 1 if failures else 0
 
     if not args.dst:
@@ -294,6 +800,13 @@ def main() -> int:
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+
+    if args.report:
+        write_report_md([res], args.report, title=f"Patch Check Recap — {res.tsv_path.stem.removesuffix('.vert')}")
+        print(f"Report written: {args.report}")
+    if args.report_tsv:
+        write_report_tsv([res], args.report_tsv)
+        print(f"TSV report written: {args.report_tsv}")
 
     action = "would update" if (args.dry_run and res.changed) else (
         "updated" if res.wrote else "unchanged"
