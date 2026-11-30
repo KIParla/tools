@@ -178,7 +178,8 @@ def test_triage_report_filters_anonymizations_and_groups_warnings(tmp_path):
     assert "`dalle`" in md_text and "`delle`" in md_text
     assert "[TOWN_NAME]" not in md_text
     assert "unbalanced <>" in md_text
+    assert "CONV002.csv#L" in md_text
 
     tsv_lines = tsv_out.read_text(encoding="utf-8").splitlines()
     assert len(tsv_lines) == 1 + len(res.check_items)
-    assert tsv_lines[0].startswith("status\tseverity\tcategory\tmodule\tconv\t")
+    assert tsv_lines[0].startswith("status\tseverity\tcategory\tedit_in\tmodule\tconv\t")

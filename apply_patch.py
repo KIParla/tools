@@ -50,6 +50,9 @@ class CheckItem:
     token_id: str
     tsv_line: int | None
     summary: str
+    csv_path: Path | None = None
+    csv_line: int | None = None
+    edit_in: str = "wip_csv"  # "wip_csv" | "tsv_after_apply"
     before_unit: str = ""
     after_unit: str = ""
 
@@ -174,8 +177,26 @@ def _warned_pos_cols(pos_warnings: list[tuple[str, str]]) -> dict[str, set[str]]
     return out
 
 
+def _csv_token_lines(csv_p: Path) -> tuple[dict[str, int], dict[str, int]]:
+    """Return ``(tid_to_line, tu_to_first_line)`` using 1-based physical line numbers."""
+    tid_line: dict[str, int] = {}
+    tu_line: dict[str, int] = {}
+    with csv_p.open("r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            ln = reader.line_num
+            tid = (row.get("token_id") or "").strip()
+            tu = (row.get("tu_id") or "").strip()
+            if tid:
+                tid_line.setdefault(tid, ln)
+            if tu and tu != "_":
+                tu_line.setdefault(tu, ln)
+    return tid_line, tu_line
+
+
 def _collect_check_items(
     *,
+    csv_p: Path,
     tsv_p: Path,
     module_name: str,
     old_rows: list[dict],
@@ -191,6 +212,7 @@ def _collect_check_items(
     """Populate ``result.check_items`` and ``result.ignored_anon_count``."""
     before_units = _index_unit_spans(old_rows)
     tid_line, tu_line, after_units = _parse_final_rows(working_text)
+    csv_tid_line, csv_tu_line = _csv_token_lines(csv_p)
     file_name = tsv_p.name
     warned_cols = _warned_pos_cols(pos_warnings)
 
@@ -200,6 +222,7 @@ def _collect_check_items(
     # 1. Positional / Jefferson warnings from refresh_positions
     for tu, msg in pos_warnings:
         b_u, a_u = unit_ctx(tu)
+        is_overlap_num_note = "overlap number(s)" in msg.lower() and "unbalanced" not in msg.lower()
         result.check_items.append(CheckItem(
             severity="WARN",
             category="pos_warning",
@@ -209,6 +232,9 @@ def _collect_check_items(
             tu_id=tu,
             token_id="-",
             tsv_line=tu_line.get(tu),
+            csv_path=csv_p,
+            csv_line=csv_tu_line.get(tu),
+            edit_in="wip_csv" if not is_overlap_num_note else "wip_csv / tsv_after_apply",
             summary=msg,
             before_unit=b_u if b_u != a_u else "",
             after_unit=a_u,
@@ -229,6 +255,7 @@ def _collect_check_items(
         tid_label = tids[0] if len(tids) == 1 else f"{tids[0]}..{tids[-1]} ({len(tids)} tok)"
         span_preview = " ".join(spans[:6]) + (" …" if len(spans) > 6 else "")
         line_no = tid_line.get(anchor) if anchor else tu_line.get(tu)
+        csv_ln = (csv_tid_line.get(anchor) if anchor else None) or csv_tu_line.get(tu)
         b_u, a_u = unit_ctx(tu)
         result.check_items.append(CheckItem(
             severity="CHECK",
@@ -239,6 +266,9 @@ def _collect_check_items(
             tu_id=tu,
             token_id=tid_label,
             tsv_line=line_no,
+            csv_path=csv_p,
+            csv_line=csv_ln,
+            edit_in="tsv_after_apply",
             summary=f"deleted `{span_preview}` lost {feats}",
             before_unit=b_u,
             after_unit=a_u,
@@ -287,6 +317,7 @@ def _collect_check_items(
 
         for msg in conflicts:
             b_u, a_u = unit_ctx(tu)
+            anchor = item.get("anchor") or ""
             result.check_items.append(CheckItem(
                 severity="WARN",
                 category="time_conflict",
@@ -295,7 +326,10 @@ def _collect_check_items(
                 module=module_name,
                 tu_id=tu,
                 token_id=tid,
-                tsv_line=tid_line.get(item.get("anchor") or "") or tu_line.get(tu),
+                tsv_line=tid_line.get(anchor) or tu_line.get(tu),
+                csv_path=csv_p,
+                csv_line=csv_tid_line.get(anchor) or csv_tu_line.get(tu),
+                edit_in="tsv_after_apply",
                 summary=msg,
                 before_unit=b_u,
                 after_unit=a_u,
@@ -324,6 +358,9 @@ def _collect_check_items(
             tu_id=tu,
             token_id=tid,
             tsv_line=tid_line.get(tid) or tu_line.get(tu),
+            csv_path=csv_p,
+            csv_line=csv_tid_line.get(tid) or csv_tu_line.get(tu),
+            edit_in="wip_csv",
             summary=f'span `{new_r.get("span", "_")}` -> form `{old_r.get("form", "_")}` -> `{new_r.get("form", "_")}`',
             after_unit=a_u,
         ))
@@ -344,6 +381,9 @@ def _collect_check_items(
                     tu_id=tu,
                     token_id=tid,
                     tsv_line=tid_line.get(tid) or tu_line.get(tu),
+                    csv_path=csv_p,
+                    csv_line=csv_tid_line.get(tid) or csv_tu_line.get(tu),
+                    edit_in="tsv_after_apply",
                     summary=note.removeprefix("❌ ").strip(),
                     before_unit=b_u,
                     after_unit=a_u,
@@ -359,6 +399,9 @@ def _collect_check_items(
                     tu_id=tu,
                     token_id=tid,
                     tsv_line=tid_line.get(tid) or tu_line.get(tu),
+                    csv_path=csv_p,
+                    csv_line=csv_tid_line.get(tid) or csv_tu_line.get(tu),
+                    edit_in="wip_csv",
                     summary=note.removeprefix("⚠️ ").strip(),
                     after_unit=a_u,
                 ))
@@ -374,6 +417,9 @@ def _collect_check_items(
             tu_id="-",
             token_id="-",
             tsv_line=None,
+            csv_path=csv_p,
+            csv_line=None,
+            edit_in="wip_csv",
             summary=str(msg),
         ))
 
@@ -515,6 +561,7 @@ def apply_csv(
                 recap_p.write_text(prefix + "\n".join(pos_section), encoding="utf-8")
 
     _collect_check_items(
+        csv_p=csv_p,
         tsv_p=tsv_p,
         module_name=mod_name,
         old_rows=tsv_rows,
@@ -541,9 +588,9 @@ _REPORT_SECTIONS: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
-def _tsv_link(tsv_path: Path, line_no: int | None = None, label: str | None = None) -> str:
-    abs_p = tsv_path.resolve()
-    text = label or (f"{tsv_path.name}#L{line_no}" if line_no else tsv_path.name)
+def _path_link(path: Path, line_no: int | None = None, label: str | None = None) -> str:
+    abs_p = path.resolve()
+    text = label or (f"{path.name}#L{line_no}" if line_no else path.name)
     suffix = f"#L{line_no}" if line_no else ""
     return f"[{text}](file://{abs_p}{suffix})"
 
@@ -600,7 +647,7 @@ def write_report_md(
             lines.append(
                 f"| `{stem}` | {cats.get('pos_warning', 0)} | {cats.get('del_feature', 0)} | "
                 f"{cats.get('time_conflict', 0)} | {form_cell} | {errs} | {auto} | "
-                f"{_tsv_link(r.tsv_path, label=r.tsv_path.name)} |"
+                f"{_path_link(r.tsv_path, label=r.tsv_path.name)} |"
             )
         lines.append("")
 
@@ -623,8 +670,12 @@ def write_report_md(
                     loc_parts.append(f"`{item.token_id}`")
                 loc = " · ".join(loc_parts)
                 loc_str = f" · {loc}" if loc else ""
-                link = _tsv_link(item.tsv_path, item.tsv_line)
-                lines.append(f"- [ ] **{conv}**{loc_str} — {item.summary} · {link}")
+                links = []
+                if item.csv_path is not None:
+                    links.append(f"edit WIP: {_path_link(item.csv_path, item.csv_line)}")
+                links.append(f"TSV: {_path_link(item.tsv_path, item.tsv_line)}")
+                where = f"[{item.edit_in}]"
+                lines.append(f"- [ ] **{conv}**{loc_str} {where} — {item.summary} · {' · '.join(links)}")
                 if item.before_unit and item.before_unit != item.after_unit:
                     lines.append(f"  - before: `{item.before_unit}`")
                 if item.after_unit:
@@ -642,8 +693,9 @@ def write_report_tsv(results: list[ApplyResult], out_path: str | Path) -> Path:
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     cols = [
-        "status", "severity", "category", "module", "conv",
-        "tu_id", "token_id", "tsv_line", "summary", "before_unit", "after_unit", "tsv_path",
+        "status", "severity", "category", "edit_in", "module", "conv",
+        "tu_id", "token_id", "csv_line", "tsv_line", "summary",
+        "before_unit", "after_unit", "csv_path", "tsv_path",
     ]
 
     def clean_cell(val: object) -> str:
@@ -658,14 +710,17 @@ def write_report_tsv(results: list[ApplyResult], out_path: str | Path) -> Path:
                     "TODO",
                     item.severity,
                     item.category,
+                    item.edit_in,
                     item.module,
                     item.tsv_path.stem.removesuffix(".vert"),
                     item.tu_id,
                     item.token_id,
+                    item.csv_line or "",
                     item.tsv_line or "",
                     clean_cell(item.summary),
                     clean_cell(item.before_unit),
                     clean_cell(item.after_unit),
+                    str(item.csv_path.resolve()) if item.csv_path else "",
                     str(item.tsv_path.resolve()),
                 ])
     return out_p
@@ -724,6 +779,9 @@ def apply_batch(
                     tu_id="-",
                     token_id="-",
                     tsv_line=None,
+                    csv_path=csv_p,
+                    csv_line=None,
+                    edit_in="wip_csv",
                     summary=str(exc),
                 )],
             ))
