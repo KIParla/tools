@@ -171,8 +171,11 @@ def test_triage_report_filters_anonymizations_and_groups_warnings(tmp_path):
     md_out = tmp_path / "check-recap.md"
     applied_out = tmp_path / "applied-recap.md"
     tsv_out = tmp_path / "check-items.tsv"
+    per_file = apply_patch.write_per_file_reports([res], tmp_path)
     apply_patch.write_applied_report_md([res], applied_out, title="Applied Test")
-    apply_patch.write_report_md([res], md_out, title="Test Report", applied_report_path=applied_out)
+    apply_patch.write_report_md(
+        [res], md_out, title="Test Report", applied_report_path=applied_out, per_file_paths=per_file,
+    )
     apply_patch.write_report_tsv([res], tsv_out)
 
     md_text = md_out.read_text(encoding="utf-8")
@@ -182,8 +185,12 @@ def test_triage_report_filters_anonymizations_and_groups_warnings(tmp_path):
     assert "[TOWN_NAME]" not in triage_head
     assert "unbalanced <>" in triage_head
     assert "CONV002.csv#L" in triage_head
+    assert "[CONV002](CONV002.md)" in triage_head
     assert "file://" not in md_text
     assert "file://" not in applied_out.read_text(encoding="utf-8")
+    per_text = (tmp_path / "CONV002.md").read_text(encoding="utf-8")
+    assert "## Checks needed" in per_text and "## Auto-applied edits" in per_text
+    assert "file://" not in per_text
     assert "applied-recap.md" in spot_tail
     assert "<details>" in applied_out.read_text(encoding="utf-8")
 

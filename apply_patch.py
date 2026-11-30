@@ -852,6 +852,72 @@ def _path_link(
     return f"[{text}]({target}{suffix})"
 
 
+def _append_check_sections(
+    lines: list[str],
+    items: list[CheckItem],
+    base_dir: Path,
+    *,
+    heading_level: str = "##",
+) -> None:
+    sec_num = 1
+    for categories, sec_title in _REPORT_SECTIONS:
+        sec_items = [i for i in items if i.category in categories]
+        if not sec_items:
+            continue
+        lines.extend([f"{heading_level} {sec_num}. {sec_title} ({len(sec_items)})", ""])
+        sec_num += 1
+        for item in sec_items:
+            conv = item.tsv_path.stem.removesuffix(".vert")
+            loc_parts = []
+            if item.tu_id != "-":
+                loc_parts.append(f"unit `{item.tu_id}`")
+            if item.token_id != "-":
+                loc_parts.append(f"`{item.token_id}`")
+            loc = " · ".join(loc_parts)
+            loc_str = f" · {loc}" if loc else ""
+            links = []
+            if item.csv_path is not None:
+                wip_lbl = _rel_href(item.csv_path, base_dir) + (f"#L{item.csv_line}" if item.csv_line else "")
+                links.append(f"WIP: {_path_link(item.csv_path, item.csv_line, label=wip_lbl, base_dir=base_dir)}")
+            links.append(f"TSV: {_path_link(item.tsv_path, item.tsv_line, base_dir=base_dir)}")
+            where = f"[{item.edit_in}]"
+            lines.append(f"- [ ] **{conv}**{loc_str} {where} — {item.summary} · {' · '.join(links)}")
+            if item.before_unit and item.before_unit != item.after_unit:
+                lines.append(f"  - before: `{item.before_unit}`")
+            if item.after_unit:
+                label = "after" if (item.before_unit and item.before_unit != item.after_unit) else "unit"
+                lines.append(f"  - {label}: `{item.after_unit}`")
+        lines.append("")
+
+
+def _append_auto_sections(
+    lines: list[str],
+    auto_edits: list[AutoEdit],
+    base_dir: Path,
+    *,
+    heading_level: str = "###",
+    collapse_features_over: int = 25,
+) -> None:
+    for kind, kind_title in _AUTO_SECTIONS:
+        kind_items = [a for a in auto_edits if a.kind == kind]
+        if not kind_items:
+            continue
+        lines.extend([f"{heading_level} {kind_title} ({len(kind_items)})", ""])
+        if kind == "feature" and len(kind_items) > collapse_features_over:
+            for pat, cnt in Counter(a.pattern for a in kind_items).most_common():
+                first = next(a for a in kind_items if a.pattern == pat)
+                links = (
+                    _path_link(first.csv_path, first.csv_line, base_dir=base_dir)
+                    if first.csv_path
+                    else _path_link(first.tsv_path, first.tsv_line, base_dir=base_dir)
+                )
+                lines.append(f"- **{cnt}×** {pat} (e.g. unit `{first.tu_id}` · {links})")
+        else:
+            for it in kind_items:
+                lines.extend(_format_auto_edit_line(it, base_dir))
+        lines.append("")
+
+
 def write_report_md(
     results: list[ApplyResult],
     out_path: str | Path,
@@ -859,6 +925,7 @@ def write_report_md(
     title: str | None = None,
     sample_n: int = 5,
     applied_report_path: str | Path | None = None,
+    per_file_paths: dict[Path, Path] | None = None,
 ) -> Path:
     """Write a single action-first triage Markdown report across ``results``."""
     out_p = Path(out_path)
@@ -886,13 +953,16 @@ def write_report_md(
     ]
 
     if clean:
-        clean_names = ", ".join(
-            _path_link(r.csv_path, label=r.tsv_path.stem.removesuffix(".vert"), base_dir=base_dir)
-            if r.csv_path is not None
-            else f"`{r.tsv_path.stem.removesuffix('.vert')}`"
-            for r in clean
-        )
-        lines.extend([f"**Clean ({len(clean)}):** {clean_names}", ""])
+        clean_parts = []
+        for r in clean:
+            stem = r.tsv_path.stem.removesuffix(".vert")
+            if per_file_paths and r.tsv_path in per_file_paths:
+                clean_parts.append(_path_link(per_file_paths[r.tsv_path], label=stem, base_dir=base_dir))
+            elif r.csv_path is not None:
+                clean_parts.append(_path_link(r.csv_path, label=stem, base_dir=base_dir))
+            else:
+                clean_parts.append(f"`{stem}`")
+        lines.extend([f"**Clean ({len(clean)}):** {', '.join(clean_parts)}", ""])
 
     if dirty:
         lines.extend([
@@ -910,13 +980,18 @@ def write_report_md(
             anon_note = f" (+{r.ignored_anon_count} anon)" if r.ignored_anon_count else ""
             form_cell = f"{cats.get('form_mismatch', 0)}{anon_note}" if (cats.get("form_mismatch", 0) or r.ignored_anon_count) else "0"
             errs = cats.get("error", 0) + cats.get("pos_problem", 0)
+            file_cell = (
+                _path_link(per_file_paths[r.tsv_path], label=stem, base_dir=base_dir)
+                if per_file_paths and r.tsv_path in per_file_paths
+                else f"`{stem}`"
+            )
             wip_cell = (
                 _path_link(r.csv_path, label=_rel_href(r.csv_path, base_dir), base_dir=base_dir)
                 if r.csv_path is not None
                 else _path_link(r.tsv_path, label=r.tsv_path.name, base_dir=base_dir)
             )
             lines.append(
-                f"| `{stem}` | {cats.get('pos_warning', 0)} | {cats.get('del_feature', 0)} | "
+                f"| {file_cell} | {cats.get('pos_warning', 0)} | {cats.get('del_feature', 0)} | "
                 f"{cats.get('time_conflict', 0)} | {form_cell} | {errs} | {auto} | {wip_cell} |"
             )
         lines.append("")
@@ -924,35 +999,7 @@ def write_report_md(
     if not all_items:
         lines.extend(["No manual checks needed.", ""])
     else:
-        sec_num = 1
-        for categories, sec_title in _REPORT_SECTIONS:
-            sec_items = [i for i in all_items if i.category in categories]
-            if not sec_items:
-                continue
-            lines.extend([f"## {sec_num}. {sec_title} ({len(sec_items)})", ""])
-            sec_num += 1
-            for item in sec_items:
-                conv = item.tsv_path.stem.removesuffix(".vert")
-                loc_parts = []
-                if item.tu_id != "-":
-                    loc_parts.append(f"unit `{item.tu_id}`")
-                if item.token_id != "-":
-                    loc_parts.append(f"`{item.token_id}`")
-                loc = " · ".join(loc_parts)
-                loc_str = f" · {loc}" if loc else ""
-                links = []
-                if item.csv_path is not None:
-                    wip_lbl = _rel_href(item.csv_path, base_dir) + (f"#L{item.csv_line}" if item.csv_line else "")
-                    links.append(f"WIP: {_path_link(item.csv_path, item.csv_line, label=wip_lbl, base_dir=base_dir)}")
-                links.append(f"TSV: {_path_link(item.tsv_path, item.tsv_line, base_dir=base_dir)}")
-                where = f"[{item.edit_in}]"
-                lines.append(f"- [ ] **{conv}**{loc_str} {where} — {item.summary} · {' · '.join(links)}")
-                if item.before_unit and item.before_unit != item.after_unit:
-                    lines.append(f"  - before: `{item.before_unit}`")
-                if item.after_unit:
-                    label = "after" if (item.before_unit and item.before_unit != item.after_unit) else "unit"
-                    lines.append(f"  - {label}: `{item.after_unit}`")
-            lines.append("")
+        _append_check_sections(lines, all_items, base_dir)
 
     if all_auto and sample_n > 0:
         lines.extend(["## Spot-check sample of auto-applied edits", ""])
@@ -979,6 +1026,50 @@ def write_report_md(
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text("\n".join(lines), encoding="utf-8")
     return out_p
+
+
+def write_per_file_reports(results: list[ApplyResult], out_dir: str | Path) -> dict[Path, Path]:
+    """Write one self-contained Markdown recap ``<CODE>.md`` per conversation in ``out_dir``."""
+    dir_p = Path(out_dir)
+    dir_p.mkdir(parents=True, exist_ok=True)
+    written: dict[Path, Path] = {}
+
+    for r in results:
+        stem = r.tsv_path.stem.removesuffix(".vert")
+        out_p = dir_p / f"{stem}.md"
+        ann = r.pos_stats.get("annotated", 0)
+        syn = r.pos_stats.get("syntactic_rows", 0)
+        wip_link = (
+            _path_link(r.csv_path, label=_rel_href(r.csv_path, dir_p), base_dir=dir_p)
+            if r.csv_path is not None
+            else "-"
+        )
+        tsv_link = _path_link(r.tsv_path, label=_rel_href(r.tsv_path, dir_p), base_dir=dir_p)
+        lines: list[str] = [
+            f"# Patch Recap — {stem}",
+            "",
+            (
+                f"**{len(r.check_items)}** check items · **{len(r.auto_edits)}** auto edits · "
+                f"**{ann}** PoS annotations · **{syn}** syntactic rows"
+                + (f" · **{r.ignored_anon_count}** `@nome -> [...]` anonymizations ignored" if r.ignored_anon_count else "")
+            ),
+            f"WIP: {wip_link} · TSV: {tsv_link}",
+            "",
+        ]
+        if r.check_items:
+            lines.extend(["## Checks needed", ""])
+            _append_check_sections(lines, r.check_items, dir_p, heading_level="###")
+        else:
+            lines.extend(["No manual checks needed — ready to apply.", ""])
+
+        if r.auto_edits:
+            lines.extend(["## Auto-applied edits", ""])
+            _append_auto_sections(lines, r.auto_edits, dir_p, heading_level="###")
+
+        out_p.write_text("\n".join(lines), encoding="utf-8")
+        written[r.tsv_path] = out_p
+
+    return written
 
 
 def write_applied_report_md(
@@ -1029,28 +1120,11 @@ def write_applied_report_md(
         stem = r.tsv_path.stem.removesuffix(".vert")
         summary_bits = ", ".join(f"{k}={counts[k]}" for k, _ in _AUTO_SECTIONS if counts[k])
         lines.extend([
-            f"<details>",
+            "<details>",
             f"<summary><strong>{stem}</strong> — {len(r.auto_edits)} auto edits ({summary_bits})</summary>",
             "",
         ])
-        for kind, kind_title in _AUTO_SECTIONS:
-            kind_items = [a for a in r.auto_edits if a.kind == kind]
-            if not kind_items:
-                continue
-            lines.extend([f"#### {kind_title} ({len(kind_items)})", ""])
-            if kind == "feature" and len(kind_items) > 25:
-                for pat, cnt in Counter(a.pattern for a in kind_items).most_common():
-                    first = next(a for a in kind_items if a.pattern == pat)
-                    links = (
-                        _path_link(first.csv_path, first.csv_line, base_dir=base_dir)
-                        if first.csv_path
-                        else _path_link(first.tsv_path, first.tsv_line, base_dir=base_dir)
-                    )
-                    lines.append(f"- **{cnt}×** {pat} (e.g. unit `{first.tu_id}` · {links})")
-            else:
-                for it in kind_items:
-                    lines.extend(_format_auto_edit_line(it, base_dir))
-            lines.append("")
+        _append_auto_sections(lines, r.auto_edits, base_dir, heading_level="####")
         lines.extend(["</details>", ""])
 
     out_p.parent.mkdir(parents=True, exist_ok=True)
@@ -1104,6 +1178,7 @@ def apply_batch(
     report_path: str | Path | None = None,
     report_tsv_path: str | Path | None = None,
     applied_report_path: str | Path | None = None,
+    per_file_dir: str | Path | None = None,
     sample_n: int = 5,
     **kwargs,
 ) -> tuple[list[ApplyResult], int]:
@@ -1161,6 +1236,10 @@ def apply_batch(
             ))
             print(f"ERROR {csv_p.name}: {exc}", file=sys.stderr)
 
+    per_file_paths: dict[Path, Path] | None = None
+    if per_file_dir is not None:
+        per_file_paths = write_per_file_reports(results, per_file_dir)
+        print(f"Per-file recaps written ({len(per_file_paths)} files): {per_file_dir}")
     if applied_report_path is not None:
         write_applied_report_md(results, applied_report_path, title=f"Auto-Applied Edits Recap — {wip_p.name}")
         print(f"Applied recap written: {applied_report_path}")
@@ -1171,6 +1250,7 @@ def apply_batch(
             title=f"Patch Check Recap — {wip_p.name}",
             sample_n=sample_n,
             applied_report_path=applied_report_path,
+            per_file_paths=per_file_paths,
         )
         print(f"Report written: {report_path}")
     if report_tsv_path is not None:
@@ -1206,6 +1286,9 @@ def main() -> int:
     ap.add_argument("--report", help="Write consolidated triage Markdown report (works with --batch and --dry-run)")
     ap.add_argument("--report-tsv", help="Write consolidated triage TSV table (works with --batch and --dry-run)")
     ap.add_argument("--applied-report", help="Write full per-file auto-applied edits Markdown recap for spot-checking")
+    ap.add_argument("--per-file", action="store_true",
+                    help="Also write one <CODE>.md recap per file alongside --report")
+    ap.add_argument("--per-file-dir", help="Explicit directory for <CODE>.md per-file recaps")
     ap.add_argument("--sample", type=int, default=5,
                     help="Examples per auto-edit category in --report spot-check section (default: 5)")
     args = ap.parse_args()
@@ -1220,12 +1303,18 @@ def main() -> int:
     )
 
     if args.batch:
+        pf_dir = args.per_file_dir
+        if args.per_file and pf_dir is None:
+            if not args.report:
+                ap.error("--per-file requires --report or --per-file-dir")
+            pf_dir = Path(args.report).parent
         _, failures = apply_batch(
             args.src,
             args.dst,
             report_path=args.report,
             report_tsv_path=args.report_tsv,
             applied_report_path=args.applied_report,
+            per_file_dir=pf_dir,
             sample_n=args.sample,
             **common,
         )
