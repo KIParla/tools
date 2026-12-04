@@ -118,8 +118,9 @@ def annotate(wip_path: Path, tsv_path: Path, out_path: Path, force: bool = False
     for tid in tsv_ids:
         if tid not in surface:
             problems.append(f"{tid}: in the tsv, not in the csv")
+    tsv_id_set = set(tsv_ids)
     for tid in surface:
-        if tid not in set(tsv_ids):
+        if tid not in tsv_id_set:
             problems.append(f"{tid}: in the csv, not in the tsv")
     for r in tsv_rows:
         c = surface.get(r["token_id"])

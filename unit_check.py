@@ -78,7 +78,7 @@ def check_units(csv_rows, tsv_rows) -> list[str]:
             problems.append(f"unit {tu_id}: speaker {min(ours)} in the csv, "
                             f"{min(theirs)} in the tsv")
         text = _text(csv_units[tu_id])
-        if len(text) < MIN_LENGTH or _similarity(text, tsv_text[tu_id]) >= OWN_MAX:
+        if len(text) < MIN_LENGTH or text == tsv_text[tu_id] or _similarity(text, tsv_text[tu_id]) >= OWN_MAX:
             continue
         for other in range(tu_id - WINDOW, tu_id + WINDOW + 1):
             if other != tu_id and other in tsv_text and _similarity(text, tsv_text[other]) >= OTHER_MIN:
@@ -93,7 +93,7 @@ def _renumbered(csv_rows, tsv_rows) -> list[str]:
     tokens = [r for r in tsv_rows if r.get("tu_id") and r.get("span") is not None]
     if not tokens or any(r.get("span") is None or r.get("form") is None for r in rows + tokens):
         return []
-    new_ids, _ = realign(rows, tokens)
+    new_ids, _ = realign(rows, tokens, build_report=False)
     units = sorted({new.split("-")[0] for row, new in zip(rows, new_ids)
                     if row["token_id"].strip() != new}, key=lambda u: (len(u), u))
     return [f"unit {u}: token_ids do not match the tsv (identical words under other ids; "

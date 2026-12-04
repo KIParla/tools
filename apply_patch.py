@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -1237,6 +1238,41 @@ def write_report_tsv(results: list[ApplyResult], out_path: str | Path) -> Path:
     return out_p
 
 
+def _run_batch_item(args_tuple: tuple) -> tuple[ApplyResult, bool]:
+    """Worker for ``apply_batch`` (top-level so ``ProcessPoolExecutor`` can pickle it)."""
+    csv_p, target_root, wip_name, kwargs = args_tuple
+    tsv_p: Path | None = None
+    try:
+        tsv_p = mp.infer_tsv_path(csv_p, source_root=target_root)
+        if not tsv_p.exists():
+            raise FileNotFoundError(f"Missing TSV: {tsv_p}")
+        return apply_csv(csv_p, tsv_p, **kwargs), False
+    except Exception as exc:
+        err_tsv = tsv_p or Path(f"{csv_p.stem}.vert.tsv")
+        mod_name = _infer_module_name(err_tsv, kwargs.get("module")) or wip_name
+        return ApplyResult(
+            tsv_path=err_tsv,
+            csv_path=csv_p,
+            module_name=mod_name,
+            mode=kwargs.get("mode", "both"),
+            error=str(exc),
+            check_items=[CheckItem(
+                severity="ERROR",
+                category="error",
+                file_name=err_tsv.name,
+                tsv_path=err_tsv,
+                module=mod_name,
+                tu_id="-",
+                token_id="-",
+                tsv_line=None,
+                csv_path=csv_p,
+                csv_line=None,
+                edit_in="wip_csv",
+                summary=str(exc),
+            )],
+        ), True
+
+
 def apply_batch(
     wip_dir: str | Path,
     target_root: str | Path | None = None,
@@ -1246,6 +1282,7 @@ def apply_batch(
     applied_report_path: str | Path | None = None,
     per_file_dir: str | Path | None = None,
     sample_n: int = 5,
+    workers: int = 0,
     **kwargs,
 ) -> tuple[list[ApplyResult], int]:
     """Run ``apply_csv`` on every ``*.csv`` in ``wip_dir``. Return ``(results, failures)``."""
@@ -1254,53 +1291,37 @@ def apply_batch(
     if not csv_paths:
         raise ValueError(f"No CSV files found in `{wip_p}`")
 
+    work = [(csv_p, target_root, wip_p.name, kwargs) for csv_p in csv_paths]
+    if workers <= 0:
+        n_workers = min(os.cpu_count() or 1, 8, len(csv_paths)) if len(csv_paths) >= 4 else 1
+    else:
+        n_workers = min(workers, len(csv_paths))
+
+    if n_workers > 1:
+        with ProcessPoolExecutor(max_workers=n_workers) as pool:
+            outcomes = list(pool.map(_run_batch_item, work))
+    else:
+        outcomes = [_run_batch_item(item) for item in work]
+
     results: list[ApplyResult] = []
     failures = 0
-    for csv_p in csv_paths:
-        tsv_p: Path | None = None
-        try:
-            tsv_p = mp.infer_tsv_path(csv_p, source_root=target_root)
-            if not tsv_p.exists():
-                raise FileNotFoundError(f"Missing TSV: {tsv_p}")
-            res = apply_csv(csv_p, tsv_p, **kwargs)
-            results.append(res)
-            status = "dry-run change" if (res.changed and kwargs.get("dry_run")) else (
-                "updated" if res.wrote else "unchanged"
-            )
-            ann = res.pos_stats.get("annotated", 0)
-            print(
-                f"{tsv_p.name}: {status} "
-                f"(mod={res.changes}, del={res.drops}, agg={res.adds}, "
-                f"pos_refresh={res.pos_refreshed}, pos_ann={ann})"
-            )
-            for tu, msg in res.pos_warnings:
-                print(f"  WARN {tsv_p.name} unit {tu}: {msg}", file=sys.stderr)
-        except Exception as exc:
+    for csv_p, (res, failed) in zip(csv_paths, outcomes):
+        results.append(res)
+        if failed:
             failures += 1
-            err_tsv = tsv_p or Path(f"{csv_p.stem}.vert.tsv")
-            mod_name = _infer_module_name(err_tsv, kwargs.get("module")) or wip_p.name
-            results.append(ApplyResult(
-                tsv_path=err_tsv,
-                csv_path=csv_p,
-                module_name=mod_name,
-                mode=kwargs.get("mode", "both"),
-                error=str(exc),
-                check_items=[CheckItem(
-                    severity="ERROR",
-                    category="error",
-                    file_name=err_tsv.name,
-                    tsv_path=err_tsv,
-                    module=mod_name,
-                    tu_id="-",
-                    token_id="-",
-                    tsv_line=None,
-                    csv_path=csv_p,
-                    csv_line=None,
-                    edit_in="wip_csv",
-                    summary=str(exc),
-                )],
-            ))
-            print(f"ERROR {csv_p.name}: {exc}", file=sys.stderr)
+            print(f"ERROR {csv_p.name}: {res.error}", file=sys.stderr)
+            continue
+        status = "dry-run change" if (res.changed and kwargs.get("dry_run")) else (
+            "updated" if res.wrote else "unchanged"
+        )
+        ann = res.pos_stats.get("annotated", 0)
+        print(
+            f"{res.tsv_path.name}: {status} "
+            f"(mod={res.changes}, del={res.drops}, agg={res.adds}, "
+            f"pos_refresh={res.pos_refreshed}, pos_ann={ann})"
+        )
+        for tu, msg in res.pos_warnings:
+            print(f"  WARN {res.tsv_path.name} unit {tu}: {msg}", file=sys.stderr)
 
     per_file_paths: dict[Path, Path] | None = None
     if per_file_dir is not None:
@@ -1357,6 +1378,8 @@ def main() -> int:
     ap.add_argument("--per-file-dir", help="Explicit directory for <CODE>.md per-file recaps")
     ap.add_argument("--sample", type=int, default=5,
                     help="Examples per auto-edit category in --report spot-check section (default: 5)")
+    ap.add_argument("--workers", type=int, default=0,
+                    help="Parallel worker processes for --batch (default: 0 = auto, 1 = sequential)")
     args = ap.parse_args()
 
     common = dict(
@@ -1382,6 +1405,7 @@ def main() -> int:
             applied_report_path=args.applied_report,
             per_file_dir=pf_dir,
             sample_n=args.sample,
+            workers=args.workers,
             **common,
         )
         return 1 if failures else 0

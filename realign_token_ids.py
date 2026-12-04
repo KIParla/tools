@@ -36,28 +36,58 @@ def similarity(c, t):
     return 0.85 * best
 
 
+def _similarity_pre(cs, cs_low, cf, ts, ts_low, tf):
+    """Same as ``similarity(c, t)`` using pre-normalized strings."""
+    if cs == ts:
+        return 1.0
+    if cf and cf == tf:
+        return 0.9
+    if not (cs or cf):
+        return 0.0
+    best = max(
+        difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+        for a, b in ((cs_low, ts_low), (cf, tf)) if a or b
+    )
+    return 0.85 * best
+
+
 def align(rows, tokens):
     """Order-preserving alignment maximising total similarity: [(i_row|None, i_token|None)].
     A pair may have low similarity (a word rewritten, e.g. xxx -> transcribed): it still
     beats leaving both unpaired, since the score of a pair is never negative. A tiny bonus
     for an identical token_id breaks ties between identical repeated words."""
     n, m = len(rows), len(tokens)
+    row_pre = [
+        (cs := (r.get("span") or "").strip(), cs.lower(), norm(r.get("form")), r["token_id"])
+        for r in rows
+    ]
+    tok_pre = [
+        (ts := t["span"], ts.lower(), norm(t["form"]), t["token_id"])
+        for t in tokens
+    ]
     S = [[0.0] * (m + 1) for _ in range(n + 1)]
     B = [[None] * (m + 1) for _ in range(n + 1)]
     for i in range(n + 1):
+        if i:
+            cs, cs_low, cf, ctid = row_pre[i - 1]
         for j in range(m + 1):
             if i == 0 and j == 0:
                 continue
-            options = []
+            best_score = -1.0
+            best_move = None
             if i and j:
-                sim = similarity(rows[i - 1], tokens[j - 1])
-                bonus = 0.001 if rows[i - 1]["token_id"] == tokens[j - 1]["token_id"] else 0.0
-                options.append((S[i - 1][j - 1] + sim + 0.05 + bonus, "pair"))
-            if i:
-                options.append((S[i - 1][j], "row"))
-            if j:
-                options.append((S[i][j - 1], "token"))
-            S[i][j], B[i][j] = max(options, key=lambda o: o[0])
+                ts, ts_low, tf, ttid = tok_pre[j - 1]
+                sim = _similarity_pre(cs, cs_low, cf, ts, ts_low, tf)
+                bonus = 0.001 if ctid == ttid else 0.0
+                best_score = S[i - 1][j - 1] + sim + 0.05 + bonus
+                best_move = "pair"
+            if i and S[i - 1][j] > best_score:
+                best_score = S[i - 1][j]
+                best_move = "row"
+            if j and S[i][j - 1] > best_score:
+                best_score = S[i][j - 1]
+                best_move = "token"
+            S[i][j], B[i][j] = best_score, best_move
     out, i, j = [], n, m
     while i or j:
         move = B[i][j]
@@ -75,7 +105,7 @@ def unit_of(row):
     return tu if tu.isdigit() else (row.get("token_id") or "").split("-")[0]
 
 
-def realign(csv_rows, tsv_rows):
+def realign(csv_rows, tsv_rows, *, build_report: bool = True):
     """Return (new token_id for every CSV row, list of report entries)."""
     tokens = {}
     for t in tsv_rows:
@@ -89,17 +119,60 @@ def realign(csv_rows, tsv_rows):
             surface.setdefault(unit_of(r), []).append(k)
     new_id, report = {}, []
     for tu, ks in surface.items():
-        rows = [{key: (v or "").strip() for key, v in csv_rows[k].items()} for k in ks]
         toks = tokens.get(tu, [])
-        used = [int(m[1]) for t in toks if (m := re.match(r"^\d+-(\d+)", t["token_id"]))]
-        nxt = max(used, default=-1) + 1
-        pairs = align(rows, toks)
-        # A unit is renumbered only with evidence that its numbering is off: an identical
-        # word carrying another id. Otherwise the CSV ids are kept, with the choices made
-        # during lemmatization (e.g. a merged word keeps the id of its first part).
-        shifted = any(i is not None and j is not None and rows[i]["span"] == toks[j]["span"]
-                      and rows[i]["token_id"] != toks[j]["token_id"] for i, j in pairs)
+        # Fast path 1: identical token_ids and spans in order — diagonal pairing is
+        # the strict global maximum of align(), so shifted is guaranteed False.
+        if len(ks) == len(toks):
+            exact = True
+            seen_tids = set()
+            for k, t in zip(ks, toks):
+                r_raw = csv_rows[k]
+                rtid = (r_raw.get("token_id") or "").strip()
+                rspan = (r_raw.get("span") or "").strip()
+                ttid = t["token_id"]
+                if rtid != ttid or rspan != t["span"] or ttid in seen_tids:
+                    exact = False
+                    break
+                seen_tids.add(ttid)
+            if exact:
+                for k, t in zip(ks, toks):
+                    ttid = t["token_id"]
+                    new_id[k] = ttid
+                    if build_report:
+                        report.append(("pair", tu, ttid, ttid, t["span"], t["span"], 1.0))
+                continue
+
+        rows = [{key: (v or "").strip() for key, v in csv_rows[k].items()} for k in ks]
+
+        # Fast path 2: shifted can only be True if some CSV row shares its span with
+        # a TSV token carrying a *different* token_id. When no such cross-ID match
+        # exists in this unit, align() cannot produce shifted=True and its output
+        # would be discarded anyway.
+        tsv_ids_by_span: dict[str, set[str]] = {}
+        for t in toks:
+            tsv_ids_by_span.setdefault(t["span"], set()).add(t["token_id"])
+        can_shift = any(
+            (tids := tsv_ids_by_span.get(r["span"])) is not None
+            and (len(tids) > 1 or r["token_id"] not in tids)
+            for r in rows
+        )
+
+        if can_shift:
+            pairs = align(rows, toks)
+            # A unit is renumbered only with evidence that its numbering is off: an identical
+            # word carrying another id. Otherwise the CSV ids are kept, with the choices made
+            # during lemmatization (e.g. a merged word keeps the id of its first part).
+            shifted = any(i is not None and j is not None and rows[i]["span"] == toks[j]["span"]
+                          and rows[i]["token_id"] != toks[j]["token_id"] for i, j in pairs)
+        else:
+            pairs = []
+            shifted = False
+
         if not shifted:
+            if not build_report:
+                for k, r in zip(ks, rows):
+                    new_id[k] = r["token_id"]
+                continue
             known = {t["token_id"]: t for t in toks}
             kept = {r["token_id"] for r in rows}
             for k, r in zip(ks, rows):
@@ -112,17 +185,23 @@ def realign(csv_rows, tsv_rows):
                     report.append(("added", tu, r["token_id"], r["token_id"], r["span"], "", 0))
             report.extend(("dropped", tu, "", t["token_id"], "", t["span"], 0) for t in toks if t["token_id"] not in kept)
             continue
-        report.append(("renumbered unit", tu, "", "", "", "", 0))
+        used = [int(m[1]) for t in toks if (m := re.match(r"^\d+-(\d+)", t["token_id"]))]
+        nxt = max(used, default=-1) + 1
+        if build_report:
+            report.append(("renumbered unit", tu, "", "", "", "", 0))
         for i, j in pairs:
             if i is not None and j is not None:
                 new_id[ks[i]] = toks[j]["token_id"]
-                sim = similarity(rows[i], toks[j])
-                report.append(("pair", tu, rows[i]["token_id"], toks[j]["token_id"], rows[i]["span"], toks[j]["span"], round(sim, 2)))
+                if build_report:
+                    sim = similarity(rows[i], toks[j])
+                    report.append(("pair", tu, rows[i]["token_id"], toks[j]["token_id"], rows[i]["span"], toks[j]["span"], round(sim, 2)))
             elif i is not None:
                 new_id[ks[i]] = f"{tu}-{nxt}"; nxt += 1
-                report.append(("added", tu, rows[i]["token_id"], new_id[ks[i]], rows[i]["span"], "", 0))
+                if build_report:
+                    report.append(("added", tu, rows[i]["token_id"], new_id[ks[i]], rows[i]["span"], "", 0))
             else:
-                report.append(("dropped", tu, "", toks[j]["token_id"], "", toks[j]["span"], 0))
+                if build_report:
+                    report.append(("dropped", tu, "", toks[j]["token_id"], "", toks[j]["span"], 0))
     # syntactic rows follow their parent
     parent = {(csv_rows[k]["token_id"] or "").strip(): v for k, v in new_id.items()}
     for k, r in enumerate(csv_rows):
