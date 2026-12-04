@@ -33,6 +33,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime
 import re
 import shutil
@@ -43,6 +44,7 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 MODULES = ["KIP", "KIPasti", "ParlaBO", "ParlaTO", "ParlaBZ", "Stra-ParlaBO", "Stra-ParlaTO"]
+PROFILE_MODULES = ["KIP", "ParlaBO", "ParlaTO", "KIPasti", "ParlaBZ", "Stra-ParlaBO", "Stra-ParlaTO"]
 ANNOTATION_LEVELS_URL = "https://kiparla.github.io/kiparla-docs/core/annotation/levels.html"
 ARTIFACTS_URL = "https://kiparla.github.io/KIParla-artifacts"
 
@@ -65,11 +67,16 @@ def version_key(tag: str):
     return tuple(int(x) for x in re.findall(r"\d+", tag))
 
 
-def latest_tag(repo: Path) -> str:
+def all_tags(repo: Path) -> list[str]:
     tags = [t for t in git(repo, "tag", "--list", "v[0-9]*").splitlines() if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
+    return sorted(tags, key=version_key, reverse=True)
+
+
+def latest_tag(repo: Path) -> str:
+    tags = all_tags(repo)
     if not tags:
         sys.exit(f"{repo}: no release tag (vX.Y.Z)")
-    return max(tags, key=version_key)
+    return tags[0]
 
 
 def require_clean_main(repo: Path, fetch: bool) -> None:
@@ -170,6 +177,78 @@ def nosketch_aggregate(data: Path, coll: Path, version: str) -> None:
     git(data, "add", "metadata/KIParla", "KIParla/vertical/conversations", "registry/KIParla")
 
 
+# -- org profile README (.github/profile/README.md) ---------------------------------------
+
+def _corpus_size(src: Path) -> tuple[int, float, int]:
+    """Return ``(conversations, hours, linguistic_tokens)`` for a module or collection."""
+    secs = 0
+    convs = 0
+    with (src / "metadata" / "conversations.tsv").open(encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f, delimiter="\t"):
+            convs += 1
+            parts = (row.get("duration") or "").strip().split(":")
+            if len(parts) == 3 and all(p.isdigit() for p in parts):
+                secs += int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+    tokens = 0
+    for p in sorted((src / "tsv").glob("*.vert.tsv")):
+        with p.open(encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f, delimiter="\t"):
+                if row.get("type") == "linguistic":
+                    tokens += 1
+    return convs, secs / 3600.0, tokens
+
+
+def update_org_profile(org_repo: Path, root: Path, exported: dict[str, Path], coll: Path,
+                       tags: dict[str, str]) -> bool:
+    """Refresh the Released versions and Size of the corpus tables in .github/profile/README.md."""
+    readme = org_repo / "profile" / "README.md"
+    if not readme.is_file():
+        return False
+
+    rel_lines = [
+        "| Module | Repository | Released versions |",
+        "| --- | --- | --- |",
+    ]
+    for m in PROFILE_MODULES:
+        m_tags = all_tags(root / "moduli" / m)
+        links = ", ".join(f"[{t}](https://github.com/KIParla/{m}/releases/tag/{t})" for t in m_tags)
+        rel_lines.append(f"| {m} | https://github.com/KIParla/{m} | {links} |")
+    rel_table = "\n".join(rel_lines)
+
+    size_lines = [
+        "| Module | Conversations | Hours | Linguistic tokens |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for m in PROFILE_MODULES:
+        convs, hours, toks = _corpus_size(exported[m])
+        size_lines.append(f"| {m} | {convs} | {hours:.1f} | {toks:,} |")
+    c_convs, c_hours, c_toks = _corpus_size(coll)
+    size_lines.append(f"| **KIParla collection** | **{c_convs}** | **{c_hours:.1f}** | **{c_toks:,}** |")
+    size_table = "\n".join(size_lines)
+
+    text = readme.read_text(encoding="utf-8")
+    new_text = re.sub(
+        r"\| Module \| Repository \| Released versions \|\n(?:\|[^\n]*\n)+",
+        rel_table + "\n",
+        text,
+        count=1,
+    )
+    new_text = re.sub(
+        r"\| Module \| Conversations \| Hours \| Linguistic tokens \|\n(?:\|[^\n]*\n)+",
+        size_table + "\n",
+        new_text,
+        count=1,
+    )
+    if new_text == text:
+        return False
+
+    readme.write_text(new_text, encoding="utf-8")
+    git(org_repo, "add", "profile/README.md")
+    trigger = ", ".join(f"{m}@{tags[m]}" for m in PROFILE_MODULES)
+    git(org_repo, "commit", "-m", f"docs(profile): update released versions and corpus sizes ({trigger})")
+    return True
+
+
 # -- main ---------------------------------------------------------------------------------
 
 def main() -> None:
@@ -182,16 +261,22 @@ def main() -> None:
     ap.add_argument("--tag", action="append", default=[], metavar="MODULE=vX.Y.Z",
                     help="use this tag for a module instead of its latest")
     ap.add_argument("--no-fetch", action="store_true", help="do not fetch tags / pull before starting")
+    ap.add_argument("--skip-nosketch", action="store_true",
+                    help="skip regenerating KIParla-NoSketch-Data (e.g. when its PR is still open)")
     ap.add_argument("--push", action="store_true",
-                    help="push the two repositories, the collection tag, and create the collection release")
+                    help="push the updated repositories, the collection tag, and create the collection release")
     args = ap.parse_args()
 
     root = args.root.resolve()
-    coll, data = root / "KIParla-collection", root / "KIParla-NoSketch-Data"
-    for repo in (coll, data):
+    coll, data, org = root / "KIParla-collection", root / "KIParla-NoSketch-Data", root / ".github"
+    required_repos = [coll] + ([] if args.skip_nosketch else [data])
+    for repo in required_repos:
         if not (repo / ".git").exists():
             sys.exit(f"{repo} is not a git repository")
         require_clean_main(repo, fetch=not args.no_fetch)
+    has_org = (org / ".git").exists() and (org / "profile" / "README.md").is_file()
+    if has_org:
+        require_clean_main(org, fetch=not args.no_fetch)
 
     wanted = {t.split("=", 1)[0]: t.split("=", 1)[1] for t in args.tag}
     tags: dict[str, str] = {}
@@ -204,6 +289,8 @@ def main() -> None:
         tags[module] = wanted.get(module) or latest_tag(repo)
     print("Modules:", ", ".join(f"{m}@{t}" for m, t in tags.items()))
 
+    nosketch_changed = False
+    org_changed = False
     with tempfile.TemporaryDirectory() as tmp:
         exported = {m: export_module(root / "moduli" / m, tags[m], Path(tmp) / m) for m in MODULES}
 
@@ -211,34 +298,47 @@ def main() -> None:
         print(f"KIParla-collection: committed v{version}" if collection_changed
               else f"KIParla-collection: already up to date (v{version})")
 
-        for module in args.modules:
-            nosketch_module(data, module, exported[module], tags[module])
-            print(f"KIParla-NoSketch-Data: {corpus_name(module)} regenerated")
-        nosketch_aggregate(data, coll, version)
-        print("KIParla-NoSketch-Data: KIParla aggregate regenerated")
+        if not args.skip_nosketch:
+            for module in args.modules:
+                nosketch_module(data, module, exported[module], tags[module])
+                print(f"KIParla-NoSketch-Data: {corpus_name(module)} regenerated")
+            nosketch_aggregate(data, coll, version)
+            print("KIParla-NoSketch-Data: KIParla aggregate regenerated")
 
-    run([data / "build-sources.sh"])   # the local vertical/source files, not tracked
+        if has_org:
+            org_changed = update_org_profile(org, root, exported, coll, tags)
+            print(".github: committed profile/README.md" if org_changed else ".github: already up to date")
 
-    if subprocess.run(["git", "-C", str(data), "diff", "--cached", "--quiet"]).returncode != 0:
-        label = ", ".join(f"{m}@{tags[m]}" for m in args.modules)
-        git(data, "commit", "-m", f"Regenerate {label} and the KIParla aggregate @ v{version}")
-        print("KIParla-NoSketch-Data: committed")
-    else:
-        print("KIParla-NoSketch-Data: nothing changed")
+    if not args.skip_nosketch:
+        run([data / "build-sources.sh"])   # the local vertical/source files, not tracked
+
+        if subprocess.run(["git", "-C", str(data), "diff", "--cached", "--quiet"]).returncode != 0:
+            label = ", ".join(f"{m}@{tags[m]}" for m in args.modules)
+            git(data, "commit", "-m", f"Regenerate {label} and the KIParla aggregate @ v{version}")
+            nosketch_changed = True
+            print("KIParla-NoSketch-Data: committed")
+        else:
+            print("KIParla-NoSketch-Data: nothing changed")
 
     if args.push:
         if collection_changed:
             git(coll, "push", "origin", "main", f"v{version}")
             run(["gh", "release", "create", f"v{version}", "-R", "KIParla/KIParla-collection", "--verify-tag",
                  "--title", f"v{version}", "--notes", "Rebuilt from " + ", ".join(f"{m}@{tags[m]}" for m in tags)])
-        git(data, "push", "origin", "main")
+        if nosketch_changed:
+            git(data, "push", "origin", "main")
+        if org_changed:
+            git(org, "push", "origin", "main")
         print("Pushed.")
     else:
         print("\nNothing pushed. Inspect, then:")
         if collection_changed:
             print(f"  git -C {coll} push origin main v{version}")
             print(f"  gh release create v{version} -R KIParla/KIParla-collection --verify-tag --title v{version}")
-        print(f"  git -C {data} push origin main")
+        if nosketch_changed:
+            print(f"  git -C {data} push origin main")
+        if org_changed:
+            print(f"  git -C {org} push origin main")
 
     print("\nStill to do by hand:")
     print("  - recompile the NoSketch Engine corpora on the server (see the NoSketch technical docs);")
