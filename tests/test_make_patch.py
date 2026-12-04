@@ -952,3 +952,32 @@ def test_normform_and_pos_patch_on_v2_tsv(tmp_path):
     assert pos_patch.exists()
     pos_text = pos_patch.read_text(encoding="utf-8")
     assert "+0-0\t" in pos_text and "\tSVO\tNOUN\t" in pos_text
+
+
+def test_drop_entire_unit_has_no_timestamp_conflicts(tmp_path):
+    """Deleting every token of a TU must not try to transfer Begin=/End= across unit boundaries."""
+    tsv_path = tmp_path / "CONV.vert.tsv"
+    csv_path = tmp_path / "CONV.csv"
+    patch_path = tmp_path / "CONV.vert.tsv.patch"
+
+    write_crlf(tsv_path, TSV_HEADER, [
+        "0-0\tSPK1\t0\tciao\tciao\tlinguistic\t_\tBegin=1.0|End=2.0\t_\t_\t_\t_",
+        "1-0\tSPK2\t1\tmh\tmh\tlinguistic\t_\tBegin=2.5|End=3.0\t_\t_\t_\t_",
+        "2-0\tSPK1\t2\tbene\tbene\tlinguistic\t_\tBegin=3.5|End=4.0\t_\t_\t_\t_",
+    ])
+    write_csv(csv_path, CSV_HEADER, [
+        "0-0,SPK1,0,0,1,ciao,ciao,ciao,INTJ,_",
+        "2-0,SPK1,2,2,1,bene,bene,bene,ADV,_",
+    ])
+
+    tsv_header, tsv_rows, _, eol = make_patch.read_tsv(tsv_path)
+    csv_rows = make_patch.read_csv(csv_path)
+    final_rows, _, drop_items, _ = make_patch.build_new_rows(csv_rows, tsv_header, tsv_rows, eol)
+
+    assert [r["token_id"] for r in final_rows] == ["0-0", "2-0"]
+    assert final_rows[0]["align"] == "Begin=1.0|End=2.0"
+    assert final_rows[1]["align"] == "Begin=3.5|End=4.0"
+    assert len(drop_items) == 1
+    assert not any("❌" in n for n in drop_items[0]["notes"])
+    assert any("unità `1` eliminata" in n for n in drop_items[0]["notes"])
+

@@ -522,41 +522,62 @@ def _build_new_rows(
     new_rows: list[dict] = []
     kept_rows_by_id: dict[str, dict] = {}
     pending_begin: str | None = None
+    pending_begin_tu: str | None = None
     pending_begin_source: dict | None = None   # drop_item that owns the pending Begin
+
+    # Units that retain at least one token (kept or added) in the CSV.
+    # When an entire unit is removed, its Begin=/End= timestamps vanish with it
+    # and must never be transferred across unit boundaries.
+    surviving_tus: set[str] = {
+        r.get('tu_id', '') for r in csv_rows.values() if not is_missing(r.get('tu_id'))
+    }
+    surviving_tus |= {
+        r.get('tu_id', '') for r in tsv_rows if r.get('token_id', '') in csv_rows
+    }
 
     tsv_ids_seen: set[str] = set()
 
     for idx, tsv_row in enumerate(tsv_rows):
         tid = tsv_row.get('token_id', '')
+        cur_tu = tsv_row.get('tu_id', '')
 
         if tid not in csv_rows:
             # ── DROPPED token ────────────────────────────────────────────────
             align_d = parse_align(tsv_row.get('align', '_'))
             notes: list[str] = []
+            whole_unit_dropped = bool(cur_tu) and cur_tu not in surviving_tus
 
-            if 'End' in align_d:
-                if new_rows:
-                    prev = new_rows[-1]
-                    prev_align = parse_align(prev.get('align', '_'))
-                    if 'End' not in prev_align:
-                        prev_align['End'] = align_d['End']
-                        prev['align'] = format_align(prev_align)
-                        notes.append(f"✅ End={align_d['End']} → `{prev['token_id']}`")
-                    else:
-                        notes.append(
-                            f"❌ End conflict: End={align_d['End']} but "
-                            f"`{prev['token_id']}` already has End={prev_align['End']}"
-                        )
-                else:
-                    notes.append(f"❌ End={align_d['End']} — no previous token")
-
-            if 'Begin' in align_d:
-                if pending_begin is not None:
-                    notes.append(
-                        f"❌ Begin conflict: pending Begin={pending_begin} "
-                        f"overwritten by Begin={align_d['Begin']}"
+            if whole_unit_dropped:
+                notes.append(f"✅ unità `{cur_tu}` eliminata")
+            else:
+                if 'End' in align_d:
+                    prev_same_tu = (
+                        new_rows[-1]
+                        if new_rows and new_rows[-1].get('tu_id') == cur_tu
+                        else None
                     )
-                pending_begin = align_d['Begin']
+                    if prev_same_tu is not None:
+                        prev_align = parse_align(prev_same_tu.get('align', '_'))
+                        if 'End' not in prev_align:
+                            prev_align['End'] = align_d['End']
+                            prev_same_tu['align'] = format_align(prev_align)
+                            notes.append(f"✅ End={align_d['End']} → `{prev_same_tu['token_id']}`")
+                        else:
+                            notes.append(
+                                f"❌ End conflict: End={align_d['End']} but "
+                                f"`{prev_same_tu['token_id']}` already has End={prev_align['End']}"
+                            )
+                    else:
+                        notes.append(f"❌ End={align_d['End']} — no previous token")
+
+                if 'Begin' in align_d:
+                    if pending_begin is not None and pending_begin_tu == cur_tu:
+                        notes.append(
+                            f"❌ Begin conflict: pending Begin={pending_begin} "
+                            f"overwritten by Begin={align_d['Begin']}"
+                        )
+                    pending_begin = align_d['Begin']
+                    pending_begin_tu = cur_tu
 
             manual_losses = {c: tsv_row[c] for c in MANUAL_COLS if c in tsv_row and tsv_row[c] != '_'}
 
@@ -567,7 +588,7 @@ def _build_new_rows(
             # shifting char positions by the length of the kept token's
             # original form.
             transferred: set[str] = set()
-            if manual_losses and new_rows:
+            if manual_losses and not whole_unit_dropped and new_rows and new_rows[-1].get('tu_id') == cur_tu:
                 prev = new_rows[-1]
                 dropped_form = tsv_row.get('form', '')
                 prev_form = prev.get('form', '')
@@ -613,10 +634,14 @@ def _build_new_rows(
                 'old_row': dict(tsv_row),
                 'notes': notes,
                 # CSV row that absorbed this drop (for the `merge` column)
-                'anchor': new_rows[-1]['token_id'] if new_rows else None,
+                'anchor': (
+                    new_rows[-1]['token_id']
+                    if not whole_unit_dropped and new_rows and new_rows[-1].get('tu_id') == cur_tu
+                    else None
+                ),
             }
             drop_items.append(drop_item)
-            if 'Begin' in align_d:
+            if not whole_unit_dropped and 'Begin' in align_d:
                 pending_begin_source = drop_item
             continue
 
@@ -744,21 +769,23 @@ def _build_new_rows(
                     any_content_changed = True
 
         if pending_begin is not None:
-            align_d = parse_align(new_row.get('align', '_'))
-            if 'Begin' not in align_d:
-                align_d['Begin'] = pending_begin
-                new_row['align'] = format_align(align_d)
-                if pending_begin_source is not None:
-                    pending_begin_source['notes'].append(
-                        f"✅ Begin={pending_begin} → `{tid}`"
-                    )
-            else:
-                if pending_begin_source is not None:
-                    pending_begin_source['notes'].append(
-                        f"❌ Begin={pending_begin} conflict: `{tid}` already has "
-                        f"Begin={align_d['Begin']}"
-                    )
+            if pending_begin_tu == cur_tu:
+                align_d = parse_align(new_row.get('align', '_'))
+                if 'Begin' not in align_d:
+                    align_d['Begin'] = pending_begin
+                    new_row['align'] = format_align(align_d)
+                    if pending_begin_source is not None:
+                        pending_begin_source['notes'].append(
+                            f"✅ Begin={pending_begin} → `{tid}`"
+                        )
+                else:
+                    if pending_begin_source is not None:
+                        pending_begin_source['notes'].append(
+                            f"❌ Begin={pending_begin} conflict: `{tid}` already has "
+                            f"Begin={align_d['Begin']}"
+                        )
             pending_begin = None
+            pending_begin_tu = None
             pending_begin_source = None
 
         new_rows.append(new_row)
