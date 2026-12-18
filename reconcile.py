@@ -57,9 +57,10 @@ TOLERANCE = 0.002  # seconds: align keeps three decimals, ELAN works in millisec
 
 # columns that exist only in the tsv (the .eaf cannot carry them)
 ANNOTATION_COLUMNS = ("lemma", "upos", "feats", "head", "deprel", "sent_id", "iu_id")
+_WORD_ANNOTATION_COLUMNS = ("lemma", "upos", "feats", "head", "deprel", "xpos")
 _LEGACY_ANNOTATION_COLUMNS = ("xpos", "meta_label")
 # `Key=` entries of the pipe-separated columns that are not derived from the span
-KEPT_FEATURES = ("Language", "Lang", "NormForm")
+KEPT_FEATURES = ("Language", "Lang", "NormForm", "CoCompletes")
 FEATURE_COLUMNS = ("code_variation", "transcription_feats", "jefferson_feats")
 # columns the new file always provides, even for unchanged tokens
 FROM_NEW = ("speaker", "align", "overlaps")
@@ -232,7 +233,13 @@ def _align_value(old_align: str, new_align: str, keep: set[str]) -> str:
     return "|".join(f"{k}={old[k] if k in keep and k in old else v}" for k, v in new)
 
 
-def _keep_old(old_row: dict, new_row: dict, tu_id: int, keep: set[str] = frozenset()) -> dict:
+def _continues_target(row: dict) -> str | None:
+    """Return the head token_id from ``Continues=<tid>`` in transcription_feats, else None."""
+    return parse_feats(row_transcription_feats(row)).get("Continues")
+
+
+def _keep_old(old_row: dict, new_row: dict, tu_id: int, keep: set[str] = frozenset(),
+              *, sync_continuation: bool = False, preserve_head_form: bool = False) -> dict:
     row = {**new_row, **old_row}
     for col in FROM_NEW:
         if col == "align":
@@ -252,6 +259,26 @@ def _keep_old(old_row: dict, new_row: dict, tu_id: int, keep: set[str] = frozens
             row["space_after"] = "SpaceAfter=No" if old_sa == "No" else "_"
     if old_row.get("type") == "anonymized" and new_row.get("type") == "linguistic":
         row["type"] = "linguistic"
+    if sync_continuation:
+        if not preserve_head_form:
+            new_form = new_row.get("form", "_")
+            if old_row.get("form") != new_form:
+                for col in _WORD_ANNOTATION_COLUMNS:
+                    if col in new_row:
+                        row[col] = "_"
+            row["form"] = new_form
+        feat_col = "transcription_feats" if "transcription_feats" in row else (
+            "jefferson_feats" if "jefferson_feats" in row else None
+        )
+        if feat_col is not None:
+            cur_d = parse_feats(row.get(feat_col, "_"))
+            new_d = parse_feats(row_transcription_feats(new_row))
+            for key in ("Interrupted", "Continues"):
+                if key in new_d:
+                    cur_d[key] = new_d[key]
+                else:
+                    cur_d.pop(key, None)
+            row[feat_col] = format_feats(cur_d)
     row["tu_id"] = str(tu_id)
     return row
 
@@ -261,7 +288,12 @@ def _replace(old_row: dict, new_row: dict, tu_id: int, keep: set[str] = frozense
     row["align"] = _align_value(old_row.get("align", "_"), new_row.get("align", "_"), keep)
     row["tu_id"] = str(tu_id)
     row["token_id"] = old_row["token_id"]
-    if old_row.get("form") == new_row.get("form"):
+    old_cocompletes = parse_feats(row_transcription_feats(old_row)).get("CoCompletes")
+    if old_cocompletes and new_row.get("form", "").startswith("~"):
+        # Preserve the full form reconstructed for a manual CoCompletes=<KID> token
+        # when only span punctuation/brackets changed (e.g. ~mata -> [~mata]).
+        row["form"] = old_row.get("form", row["form"])
+    if old_row.get("form") == row.get("form"):
         for col in ANNOTATION_COLUMNS + _LEGACY_ANNOTATION_COLUMNS:
             if col in new_row:
                 row[col] = old_row.get(col, "_")
@@ -270,9 +302,12 @@ def _replace(old_row: dict, new_row: dict, tu_id: int, keep: set[str] = frozense
             continue
         old_val = row_transcription_feats(old_row) if col == "transcription_feats" else old_row.get(col, "_")
         merged = _merge_features(old_val, new_row.get(col, "_"))
-        if col == "transcription_feats" and "space_after" in new_row:
+        if col == "transcription_feats":
             d = parse_feats(merged)
-            d.pop("SpaceAfter", None)
+            if "space_after" in new_row:
+                d.pop("SpaceAfter", None)
+            if "CoCompletes" in d and not row.get("form", "").endswith("~"):
+                d.pop("Interrupted", None)
             merged = format_feats(d)
         row[col] = merged
     return row
@@ -305,8 +340,13 @@ def unchanged_edges(old_rows: list[dict], raw_times: tuple[float, float] | None)
 
 def merge_unit(old_rows: list[dict], new_rows: list[dict], tu_id: int, stats: dict,
                sid_votes: collections.Counter | None = None,
-               keep_times: set[str] = frozenset()) -> list[dict]:
+               keep_times: set[str] = frozenset(),
+               token_id_map: dict[str, str] | None = None,
+               old_heads: dict[str, tuple[str, ...]] | None = None,
+               new_heads: dict[str, tuple[str, ...]] | None = None) -> list[dict]:
     """Token rows of one paired unit."""
+    old_heads = old_heads or {}
+    new_heads = new_heads or {}
     suffixes = [int(r["token_id"].split("-")[1]) for r in old_rows
                 if r["token_id"].split("-")[1].isdigit()]
     next_suffix = max(suffixes, default=-1) + 1
@@ -317,7 +357,30 @@ def merge_unit(old_rows: list[dict], new_rows: list[dict], tu_id: int, stats: di
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             for o, n in zip(old_rows[i1:i2], new_rows[j1:j2]):
-                out.append(_keep_old(o, n, tu_id, keep_times))
+                in_old_heads = o["token_id"] in old_heads
+                in_new_heads = n["token_id"] in new_heads
+                sync_cont = (
+                    in_old_heads
+                    or in_new_heads
+                    or _continues_target(o) is not None
+                    or _continues_target(n) is not None
+                )
+                # Preserve a manually corrected head form (e.g. strad~ + ~tegia -> strategia)
+                # as long as both head and continuation span(s) are unchanged.
+                preserve_head_form = (
+                    in_old_heads
+                    and in_new_heads
+                    and old_heads[o["token_id"]] == new_heads[n["token_id"]]
+                    and not (o.get("form") or "").endswith("~")
+                )
+                row = _keep_old(
+                    o, n, tu_id, keep_times,
+                    sync_continuation=sync_cont,
+                    preserve_head_form=preserve_head_form,
+                )
+                out.append(row)
+                if token_id_map is not None:
+                    token_id_map[n["token_id"]] = row["token_id"]
                 if sid_votes is not None:
                     old_ids, new_ids = _overlap_ids(o["overlaps"]), _overlap_ids(n["overlaps"])
                     if len(old_ids) == len(new_ids):
@@ -326,7 +389,10 @@ def merge_unit(old_rows: list[dict], new_rows: list[dict], tu_id: int, stats: di
             continue
         paired = min(i2 - i1, j2 - j1) if tag == "replace" else 0
         for o, n in zip(old_rows[i1:i1 + paired], new_rows[j1:j1 + paired]):
-            out.append(_replace(o, n, tu_id, keep_times))
+            row = _replace(o, n, tu_id, keep_times)
+            out.append(row)
+            if token_id_map is not None:
+                token_id_map[n["token_id"]] = row["token_id"]
         stats["tokens_changed"] += paired
         for n in new_rows[j1 + paired:j2]:
             row = dict(n)
@@ -334,6 +400,8 @@ def merge_unit(old_rows: list[dict], new_rows: list[dict], tu_id: int, stats: di
             row["token_id"] = f"{tu_id}-{next_suffix}"
             next_suffix += 1
             out.append(row)
+            if token_id_map is not None:
+                token_id_map[n["token_id"]] = row["token_id"]
             stats["tokens_added"] += 1
         stats["tokens_removed"] += (i2 - i1) - paired
     return out
@@ -370,6 +438,36 @@ def _keep_overlap_ids(old_rows: list[dict], merged: dict[int, list[dict]],
                 row["overlaps"] = _SID.sub(lambda m: f"({mapping[m.group(1)]})", row["overlaps"])
 
 
+def _remap_continues(rows: list[dict], token_id_map: dict[str, str]) -> None:
+    """Rewrite ``Continues=<new_tid>`` to the reconciled final ``token_id``."""
+    if not token_id_map:
+        return
+    for row in rows:
+        feat_col = "transcription_feats" if "transcription_feats" in row else (
+            "jefferson_feats" if "jefferson_feats" in row else None
+        )
+        if feat_col is None:
+            continue
+        raw = row.get(feat_col, "_")
+        if "Continues=" not in raw:
+            continue
+        d = parse_feats(raw)
+        target = d.get("Continues")
+        if target is not None and target in token_id_map:
+            d["Continues"] = token_id_map[target]
+            row[feat_col] = format_feats(d)
+
+
+def _continuation_head_tails(rows: list[dict]) -> dict[str, tuple[str, ...]]:
+    """Map each continuation head token_id to the tuple of its continuation span(s)."""
+    tails: dict[str, list[str]] = {}
+    for r in rows:
+        target = _continues_target(r)
+        if target is not None:
+            tails.setdefault(target, []).append(r["span"])
+    return {k: tuple(v) for k, v in tails.items()}
+
+
 def reconcile_rows(old_rows: list[dict], new_rows: list[dict],
                    hints: dict[int, int] | None = None,
                    raw_times: dict[int, tuple[float, float]] | None = None) -> tuple[list[dict], dict, dict]:
@@ -387,6 +485,9 @@ def reconcile_rows(old_rows: list[dict], new_rows: list[dict],
     stats = {"tus_kept": len(matched), "tus_added": 0, "tus_removed": 0,
              "tokens_kept": 0, "tokens_changed": 0, "tokens_added": 0, "tokens_removed": 0}
 
+    old_heads = _continuation_head_tails(old_rows)
+    new_heads = _continuation_head_tails(new_rows)
+
     mapping = dict(matched)
     next_tu = max(old, default=0) + 1
     for n_id in new:
@@ -398,18 +499,24 @@ def reconcile_rows(old_rows: list[dict], new_rows: list[dict],
 
     merged: dict[int, list[dict]] = {}
     sid_votes: collections.Counter = collections.Counter()
+    token_id_map: dict[str, str] = {}
     for n_id, rows in new.items():
         final = mapping[n_id]
         if n_id in matched:
             merged[final] = merge_unit(
                 old[matched[n_id]], rows, final, stats, sid_votes,
-                unchanged_edges(old[matched[n_id]], (raw_times or {}).get(n_id)))
+                unchanged_edges(old[matched[n_id]], (raw_times or {}).get(n_id)),
+                token_id_map=token_id_map,
+                old_heads=old_heads,
+                new_heads=new_heads,
+            )
         else:
             fresh = []
             for idx, n in enumerate(rows):
                 row = dict(n)
                 row["tu_id"] = str(final)
                 row["token_id"] = f"{final}-{idx}"
+                token_id_map[n["token_id"]] = row["token_id"]
                 fresh.append(row)
             merged[final] = fresh
             stats["tokens_added"] += len(rows)
@@ -436,6 +543,7 @@ def reconcile_rows(old_rows: list[dict], new_rows: list[dict],
         for idx, row in enumerate(merged[tu_id]):
             row["id"] = str(idx)
             rows_out.append(row)
+    _remap_continues(rows_out, token_id_map)
     return rows_out, mapping, stats
 
 

@@ -167,11 +167,19 @@ def _character_mover(source, target):
 
 def _form_aligners(row, tok):
     """(for pace/guesses/overlaps, for prolongations): from span positions to form positions."""
-    if row["form"].startswith(("[", "((")) or row["form"] == "(.)":
+    form = row["form"]
+    if form == "_" or form.startswith(("[", "((")) or form == "(.)":
         return (lambda a, b: (a, b)), (lambda p: p)
     letters = span_letters(tok.orig_text)
     plain = lambda s: "".join(c for c in s if c not in "'-~#$*{}")
-    return _aligner(letters, row["form"]), _character_mover(plain(letters), plain(row["form"]))
+    # Joined interrupted head (e.g. span "aromati~", form "aromatizzata", or
+    # manually corrected self-repair span "strad~", form "strategia") or
+    # cross-speaker co-completion (e.g. span "[~stesa].", form "estesa"): positions
+    # were computed on the token's own span rather than the full reconstructed word,
+    # so keep them anchored to the span.
+    if (letters.endswith("~") and not form.endswith("~")) or (letters.startswith("~") and not form.startswith("~")):
+        return (lambda a, b: (a, b)), (lambda p: p)
+    return _aligner(letters, form), _character_mover(plain(letters), plain(form))
 
 
 def match_overlaps(rows, reference_rows, unit, cfg):

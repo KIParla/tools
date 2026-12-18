@@ -172,3 +172,16 @@ reduction_words:
   - perché
   - fuori
   - un'
+
+# Closed list of interjections / filled pauses that may intervene between the
+# two halves of a split word (`word~ eh ~word`) without breaking the
+# continuation link. Matching is case-insensitive on the token's form.
+continuation_interjections:
+  - eh
+  - ehm
+  - mh
+  - mhmh
+  - ah
+  - oh
+  - uh
+  - uhm

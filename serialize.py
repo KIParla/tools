@@ -159,6 +159,9 @@ def _transcription_feats(tok) -> str:
     if tok.interruption:
         parts.append("Interrupted=Yes")
 
+    if tok.continues is not None:
+        parts.append(f"Continues={tok.continues}")
+
     if tok.truncation:
         parts.append("Truncated=Yes")
 
@@ -455,6 +458,9 @@ def process(
     for tu in transcript.transcription_units:
         if tu.include:
             tu.add_token_features()
+
+    # Step 7b — Resolve word continuations (word~ ... ~word).
+    transcript.resolve_continuations(cfg)
 
     # Step 8 — Serialize.
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -766,7 +772,7 @@ def conversation_to_linear(transcript, output_filename, sep="\t"):
             if not tu.include:
                 continue
             text = tu.annotation
-            orthographic = " ".join(tok.form for tok in tu.tokens)
+            orthographic = " ".join(tok.form for tok in tu.tokens if tok.form != "_")
 
             # The unit-initial marker is stripped from the annotation (all
             # other markers stay in it): put it back in front of the text.
@@ -981,14 +987,18 @@ def conll2conllu(filename, output_filename):
                         conllu_tok["DEPREL"] = token["deprel"]
 
                 if token["span"] != "_":
+                    has_form = token["form"] != "_"
                     if has_prosodic_link(token):
-                        metadata["text"] = metadata["text"][:-1] + token["form"] + " "
+                        if has_form:
+                            metadata["text"] = metadata["text"][:-1] + token["form"] + " "
                         metadata["jefferson_text"] = metadata["jefferson_text"][:-1] + "=" + token["span"] + " "
                     elif has_space_after_no(token):
-                        metadata["text"] += token["form"]
+                        if has_form:
+                            metadata["text"] += token["form"]
                         metadata["jefferson_text"] += token["span"]
                     else:
-                        metadata["text"] += token["form"] + " "
+                        if has_form:
+                            metadata["text"] += token["form"] + " "
                         metadata["jefferson_text"] += token["span"] + " "
 
                 feats = {}

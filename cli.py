@@ -215,6 +215,7 @@ def _process_transcript(filename, annotations, duration_threshold=0.1,
     transcript.check_overlaps(duration_threshold, relations_to_ignore)
     for tu in transcript:
         tu.add_token_features()
+    transcript.resolve_continuations()
     return transcript
 
 

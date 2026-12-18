@@ -9,6 +9,7 @@ Pipeline coverage:
     Step 5  — TranscriptionUnit.tokenize  (delegates to tokens.tokenize_tu)
     Step 6  — Transcript.check_overlaps
     Step 7  — TranscriptionUnit.add_token_features
+    Step 7b — Transcript.resolve_continuations
 """
 
 from __future__ import annotations
@@ -667,6 +668,89 @@ class Transcript:
                 tu.overlapping_matches = {span: "?" for span in spans}
                 for el, (os, oe, _, _) in times.items():
                     tu.overlap_duration["+".join(str(x) for x in el)] = oe - os
+
+    # ------------------------------------------------------------------
+    # Step 7b — Resolve word continuations (word~ ... ~word)
+    # ------------------------------------------------------------------
+
+    _DEFAULT_CONTINUATION_INTERJECTIONS: frozenset[str] = frozenset(
+        {"eh", "ehm", "mh", "mhmh", "ah", "oh", "uh", "uhm"}
+    )
+
+    def resolve_continuations(self, cfg: dict | None = None):
+        """Join split words where a speaker's token ends with ``~`` and their
+        next token starts with ``~``, interrupted at most by short pauses
+        ``(.)``, non-verbal behaviour ``((...))``, an interjection/filled pause
+        from the configured closed list (``continuation_interjections``), or an
+        immediately adjacent TU boundary of the **same** speaker.
+
+        Any intervening TU by a different speaker, or any other linguistic
+        token, breaks the chain (so cross-speaker echoes/co-completions like
+        ``rotta[mata]`` / ``[~mata]`` are never falsely joined to an earlier
+        cut-off word).
+
+        On the head (first) token:
+          * ``form`` becomes the joined complete word (stripping the joining
+            tildes: ``head.form[:-1] + tok.form[1:]``);
+          * ``interruption`` remains ``True`` (``Interrupted=Yes``).
+
+        On the continuation token(s):
+          * ``continues`` is set to the head token's ``token_id``
+            (``f"{tu.tu_id}-{tok_idx}"``), serialized as ``Continues=<KID>``;
+          * ``interruption`` is cleared (``False``);
+          * ``form`` becomes ``"_"``.
+
+        Must run after ``add_token_features()`` so character offsets
+        (``prolongations``, ``pace``, ``guesses``, ``overlaps``) are already
+        anchored to each piece's own span.
+        """
+        _JOINABLE = (df.tokentype.linguistic, df.tokentype.warning)
+        if cfg is not None and "continuation_interjections" in cfg:
+            interjections = {w.lower() for w in cfg["continuation_interjections"]}
+        else:
+            interjections = self._DEFAULT_CONTINUATION_INTERJECTIONS
+
+        # (speaker, head_token, head_token_id) for the currently open split word
+        pending: tuple[str, Token, str] | None = None
+
+        for tu in self.transcription_units:
+            if not tu.include:
+                continue
+            spk = tu.speaker
+            if pending is not None and pending[0] != spk:
+                pending = None
+
+            for tok_idx, tok in enumerate(tu.tokens):
+                if _is_nvb_or_pause_token(tok):
+                    continue
+
+                is_joinable = tok.token_type in _JOINABLE
+                if (
+                    pending is not None
+                    and is_joinable
+                    and tok.form.startswith("~")
+                    and len(tok.form) > 1
+                ):
+                    _, head_tok, head_tid = pending
+                    head_tok.form = head_tok.form[:-1] + tok.form[1:]
+                    head_tok.interruption = True
+                    tok.continues = head_tid
+                    tok.interruption = False
+                    tok.form = "_"
+                    # Keep the chain open if the continuation itself ends with ~
+                    # (e.g. a 3-part split: pa~ (.) ~ro~ (.) ~la).
+                    if not head_tok.form.endswith("~"):
+                        pending = None
+                elif (
+                    pending is not None
+                    and is_joinable
+                    and tok.form.lower() in interjections
+                ):
+                    continue
+                else:
+                    pending = None
+                    if is_joinable and tok.form.endswith("~") and len(tok.form) > 1:
+                        pending = (spk, tok, f"{tu.tu_id}-{tok_idx}")
 
     def __iter__(self):
         return iter(self.transcription_units)

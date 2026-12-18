@@ -363,6 +363,8 @@ def update_jefferson_feats(tsv_value: str, csv_value: str, span_changed: bool,
         merged.pop('SpaceAfter', None)
     if merged.get('SpaceAfter') == 'No':
         merged.pop('Truncated', None)
+    if ('Continues' in merged or 'CoCompletes' in merged) and not new_form.endswith('~'):
+        merged.pop('Interrupted', None)
     return format_feats(merged)
 
 

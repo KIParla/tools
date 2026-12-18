@@ -46,6 +46,7 @@ class Token:
     # Feature flags
     intonation:    df.intonation  = field(init=False, default=df.intonation.plain)
     interruption:  bool           = field(init=False, default=False)
+    continues:     Optional[str]  = field(init=False, default=None)
     truncation:    bool           = field(init=False, default=False)
     prosodiclink:  bool           = field(init=False, default=False)
     spaceafter:    bool           = field(init=False, default=True)

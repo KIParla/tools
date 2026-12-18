@@ -17,6 +17,7 @@ Usage: python realign_token_ids.py CSV TSV [--write] [--report FILE]
 import argparse, csv, difflib, io, re, sys
 
 SUB = re.compile(r"^(\d+-\d+)([A-Za-z])$")
+_REF_FEAT_RE = re.compile(r"((?:Continues|CoCompletes)=)(\d+-\d+)")
 
 
 def norm(s):
@@ -218,8 +219,12 @@ def read_table(path):
         return list(csv.DictReader(f))
 
 
-def rewrite_ids(path, new_ids):
-    """Rewrite only the token_id (first column) of each record, byte-preserving the rest."""
+def rewrite_ids(path, new_ids, id_map=None):
+    """Rewrite only the token_id (first column) of each record, byte-preserving the rest.
+
+    When ``id_map`` (``{old_tid: new_tid}``) is given, any ``Continues=<old_tid>`` or
+    ``CoCompletes=<old_tid>`` reference whose target changed is updated to ``<new_tid>``.
+    """
     raw = open(path, "rb").read()
     text = raw.decode("utf-8")
     bom = text.startswith("﻿")
@@ -233,8 +238,13 @@ def rewrite_ids(path, new_ids):
         records.append(buf)
     data = [i for i, r in enumerate(records) if i and r.strip()]
     assert records[0].split(",")[0].strip('"') == "token_id" and len(data) == len(new_ids), path
+    changed_map = {k: v for k, v in (id_map or {}).items() if k != v}
     for i, tid in zip(data, new_ids):
         first, rest = records[i].split(",", 1)
+        if changed_map and ("Continues=" in rest or "CoCompletes=" in rest):
+            rest = _REF_FEAT_RE.sub(
+                lambda m: m.group(1) + changed_map.get(m.group(2), m.group(2)), rest
+            )
         records[i] = tid + "," + rest
     open(path, "wb").write((("﻿" if bom else "") + "".join(records)).encode("utf-8"))
 
@@ -247,7 +257,8 @@ if __name__ == "__main__":
     with open(a.tsv, newline="", encoding="utf-8") as f:
         tsv = list(csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE))
     new_ids, _ = realign(rows, tsv)
+    id_map = {(r["token_id"] or "").strip(): n for r, n in zip(rows, new_ids)}
     changed = sum(r["token_id"].strip() != n for r, n in zip(rows, new_ids))
     print(f"{a.csv}: {changed} token_id change(s)")
     if a.write and changed:
-        rewrite_ids(a.csv, new_ids)
+        rewrite_ids(a.csv, new_ids, id_map=id_map)
