@@ -394,6 +394,26 @@ def test_replace_cioe_variants():
     assert normalize.replace_cioe("ciotole considerazione diciannove") == (0, "ciotole considerazione diciannove")
 
 
+def test_replace_sto_variants():
+    assert normalize.replace_sto("'sto") == (1, "sto")
+    assert normalize.replace_sto("'sta 'sti 'ste 'stu") == (4, "sta sti ste stu")
+    assert normalize.replace_sto("['sta (°'sto 'STI: 'sti~") == (4, "[sta (°sto STI: sti~")
+    assert normalize.replace_sto("('st'anno) 'st'incident[e]?") == (2, "(st'anno) st'incident[e]?")
+    assert normalize.replace_sto("sto sta sti ste st'anno") == (0, "sto sta sti ste st'anno")
+    assert normalize.replace_sto("'stato 'storia quest'anno d'estate") == (0, "'stato 'storia quest'anno d'estate")
+
+
+def test_replace_ndo_variants():
+    assert normalize.replace_ndo("'ndo") == (1, "ndo")
+    assert normalize.replace_ndo("'NDO") == (1, "NDO")
+    assert normalize.replace_ndo("ndò ndo' 'ndò' 'ndo'") == (4, "ndo ndo ndo ndo")
+    assert normalize.replace_ndo("n'do' è andato?") == (1, "ndo è andato?")
+    assert normalize.replace_ndo("n' do' è andato?") == (1, "ndo è andato?")
+    assert normalize.replace_ndo("['ndo: (ndo") == (1, "[ndo: (ndo")
+    assert normalize.replace_ndo("ndo NDO (ndo") == (0, "ndo NDO (ndo")
+    assert normalize.replace_ndo("n' (dove) n' dov'è andò quando mondo") == (0, "n' (dove) n' dov'è andò quando mondo")
+
+
 # ---------------------------------------------------------------------------
 # check_numbers
 # ---------------------------------------------------------------------------

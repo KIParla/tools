@@ -60,7 +60,7 @@ ANNOTATION_COLUMNS = ("lemma", "upos", "feats", "head", "deprel", "sent_id", "iu
 _WORD_ANNOTATION_COLUMNS = ("lemma", "upos", "feats", "head", "deprel", "xpos")
 _LEGACY_ANNOTATION_COLUMNS = ("xpos", "meta_label")
 # `Key=` entries of the pipe-separated columns that are not derived from the span
-KEPT_FEATURES = ("Language", "Lang", "NormForm", "CoCompletes")
+KEPT_FEATURES = ("Language", "Lang", "NormForm", "CoCompletes", "Dialect", "ItalianLemma")
 FEATURE_COLUMNS = ("code_variation", "transcription_feats", "jefferson_feats")
 # columns the new file always provides, even for unchanged tokens
 FROM_NEW = ("speaker", "align", "overlaps")

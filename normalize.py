@@ -311,6 +311,38 @@ def replace_cioe(annotation: str) -> tuple[int, str]:
     return n, annotation
 
 
+_STO_RE = re.compile(
+    rf"(?<!\p{{L}})'(?=[sS]{_MARK}[tT]{_MARK}(?:[oaieuOAIEU](?!{_MARK}\p{{L}})|'(?={_MARK}\p{{L}})))"
+)
+
+_NDO_RE = re.compile(
+    rf"(?<!\p{{L}})('?)([nN])({_MARK})(?:('[ ]?)({_MARK}))?([dD])({_MARK})([oOòÒóÓ])('?)(?!{_MARK}\p{{L}})"
+)
+
+
+def replace_sto(annotation: str) -> tuple[int, str]:
+    """Strip leading apostrophe from apheretic demonstrative forms ('sto, 'sta, 'sti, 'ste, 'stu, 'st'...)."""
+    annotation, n = _STO_RE.subn("", annotation)
+    return n, annotation
+
+
+def replace_ndo(annotation: str) -> tuple[int, str]:
+    """Normalize 'ndo, ndò, ndo', n'do', n' do', etc. (including marked/uppercase forms) to ndo."""
+    count = 0
+
+    def _repl(m: re.Match) -> str:
+        nonlocal count
+        lead_apos, n_ch, s1, mid_apos, s1b, d_ch, s2, o_ch, trail_apos = m.groups()
+        o_norm = "O" if o_ch in ("O", "Ò", "Ó") else "o"
+        if not lead_apos and not mid_apos and not trail_apos and o_ch == o_norm:
+            return m.group(0)
+        count += 1
+        return f"{n_ch}{s1}{s1b or ''}{d_ch}{s2}{o_norm}"
+
+    annotation = _NDO_RE.sub(_repl, annotation)
+    return count, annotation
+
+
 # Discourse-marker/interjection spelling normalizations — flat literal
 # word-or-phrase replacements (unlike ACCENT_*_MAP, no final-character-only
 # constraint, and entries may be multi-word). Modules may replace this list
@@ -666,6 +698,8 @@ WARNING_RULES.extend([
     ValidationRule("ACCENTS",              replace_pero),
     ValidationRule("ACCENTS",              replace_cioe),
     ValidationRule("WORD_CORRECTIONS",     apply_word_corrections),
+    ValidationRule("WORD_CORRECTIONS",     replace_sto),
+    ValidationRule("WORD_CORRECTIONS",     replace_ndo),
     ValidationRule("NUMBERS",              check_numbers),
     # Span-internal spacing fixed after the annotation is otherwise clean.
     ValidationRule("UNEVEN_SPACES",        check_spaces_dots),

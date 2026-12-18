@@ -283,6 +283,18 @@ class TestAddTokenFeatures:
         assert tu.tokens[1].volume is not None and df.volume.high in tu.tokens[1].volume
         assert not tu.tokens[1].truncation
 
+    def test_sto_and_ndo_variants_normalize(self):
+        tu = TranscriptionUnit(0, "S", 0, 1, 1, "'sto ('st'anno) 'NDO n' do' 'stu")
+        tu.tokenize()
+        tu.add_token_features()
+        assert [t.orig_text for t in tu.tokens] == ["sto", "(st'", "anno)", "NDO", "ndo", "stu"]
+        assert [t.form for t in tu.tokens] == ["sto", "st'", "anno", "ndo", "ndo", "stu"]
+        assert not tu.tokens[0].truncation
+        assert not tu.tokens[1].spaceafter
+        assert not tu.tokens[3].truncation and df.volume.high in tu.tokens[3].volume
+        assert not tu.tokens[4].truncation
+        assert not tu.tokens[5].truncation
+
     def test_non_whitelisted_multitoken_span_falls_back_to_linked_guesses(self):
         """Without 'me lo' on the whitelist, both touched tokens fall back
         to guesses sharing the same span id (they're one guess group)."""
